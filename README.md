@@ -20,6 +20,8 @@
 - **音质**：标准 / 较高 / 极高 / 无损 / Hi-Res，按会员档位自动置灰
 - **设置页**：缓存、播放、界面、诊断四组，并注册为 Winamp 首选项页
 - **缓存**：接口响应、封面、直链、列表快照，都有容量与保留期上限
+- **整曲预取**：当前曲目剩余 90 秒时提前把下一首下到本地，
+  播放时直接读盘；缓存按「最后播放时间」栈式淘汰，常听的不容易被挤掉
 
 ## 构建
 
@@ -50,6 +52,7 @@ src\ml_necloud\ml_necloud.dll    -> <Winamp>\Plugins\ml_necloud.dll
 |---|---|---|
 | `[server]` | `port` | 本地 HTTP 端口，0 = 自动 |
 | `[playback]` | `quality` | `standard` / `higher` / `exhigh` / `lossless` / `hires` |
+| `[playback]` | `prefetch`、`prefetch_lead_seconds`、`prefetch_cache_mb` | 整曲预取开关 / 提前秒数 / 缓存上限 |
 | `[cache]` | `max_mb`、`cover_max_mb` | 接口 / 封面缓存上限 |
 | `[ml]` | `refresh_seconds` | 歌单树刷新间隔 |
 | `[log]` | `level` | 0 debug / 1 info / 2 warn / 3 error |

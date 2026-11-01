@@ -4483,3 +4483,85 @@ GET /api/playlist/add?id=14309626703&song=2665904204
 菜单截图：`out/context-menu-playlist.png`、`out/context-menu-submenu.png`
 （子菜单列出 7 个自建歌单，无收藏歌单）。
 
+
+---
+
+# 整曲预取与部分缓存（P1 / P2，2026-11-02）
+
+## 1. 目标
+
+把「上一首播完 → 下一首出声」之间的 1–2.5 秒压到接近 0：
+
+| 段 | 内容 |
+|---|---|
+| 1 | 解析 CDN 直链 200–400 ms |
+| 2 | 拉 song/detail 生成 ID3 200–400 ms |
+| 3 | 连 CDN + 客户端缓冲 0.6–1.5 s |
+
+## 2. P1：整曲落盘 + 栈式 LRU
+
+```
+%APPDATA%\Winamp\necloud_tracks\<songId>_<level>.bin
+```
+
+- 缓存键用**请求档位**（不是 CDN 实际生效档位），否则 hires 被降级成
+  lossless 时永远命中不了。
+- 淘汰复用 `cache::PruneDirectory`，`max_age_days = 0`：不按时间过期，
+  只按最后写入时间（= 最后播放）从栈底删到 `prefetch_cache_mb` 以内。
+- 命中时 `LookupPath` 刷新 mtime，等于把该条目顶到栈顶；常听的曲子
+  因为反复被顶上去，不会被挤掉。
+- `ServeSong` 命中缓存时完全跳过 CDN 解析，直接读盘。
+
+触发：2 秒定时器里检查「正在播放 + 下一首是网易云流 + 剩余 <
+`prefetch_lead_seconds`」，投递到独立预取线程（不占主 worker）。
+
+配置：
+
+```ini
+[playback]
+prefetch=1
+prefetch_lead_seconds=90
+prefetch_cache_mb=512
+```
+
+## 3. P2：部分缓存拼接
+
+下一首还没下完时，用 `.part` 的前缀 + CDN 尾部拼出连续响应：
+
+```
+[ID3 tag][.part 0..N][Range: N-]
+```
+
+关键点：
+
+1. **先确认尾部能拿到 206，再发响应头**，避免发了一半接不上。
+2. 前缀阈值按时间算：320k 取 256 KB（约 6.5 秒），无损取 512 KB（约 2 秒）。
+3. 播放端接管后调用 `RequestCancel`，下载端在下次读循环退出，
+   避免同一段字节被下载两遍。
+4. `.part` 用 `FILE_SHARE_READ|WRITE` 打开，播放端才能边下边读。
+
+## 4. 验证（字节级）
+
+把完整缓存截成 2,000,000 字节的 `.part`，请求完整 `/s/`：
+
+```
+resp=8337772  full=8337645  tag=127
+first_diff=-1  compared=8337645
+```
+
+三种 Range 边界全部逐字节一致：
+
+| Range | 场景 | 结果 |
+|---|---|---|
+| 1000000-1999999 | 完全在前缀内 | 206 / 1,000,000 B / 一致 |
+| 1900000-2100000 | 跨前缀边界 | 206 / 200,001 B / 一致 |
+| 3000000-3999999 | 完全在尾部 | 206 / 1,000,000 B / 一致 |
+
+边下边播：预取下到 5,963,776 字节时客户端接管，日志
+`[prefetch] cancelled id=2679947742 written=5963776`，响应长度正确。
+
+## 5. 1.0.1.1
+
+- 两个 DLL 补了 `VERSIONINFO`，文件属性能看到 1.0.1.1
+- 新增 `src/necloud/track_cache.{h,cpp}`
+- P3（预取两首）、P4（纯内存模式）不做

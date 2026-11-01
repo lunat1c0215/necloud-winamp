@@ -1454,6 +1454,122 @@ void PrefetchCurrentCover() {
   }
 }
 
+// 切歌埋点：位置或文件变化就记一行，便于事后判断是谁切的。
+int g_last_track_pos = -1;
+std::wstring g_last_track_file;
+
+void LogTrackChange() {
+  HWND winamp = g_plugin.hwndWinampParent;
+  if (!winamp) return;
+  const int pos = NpIpcInt(winamp, IPC_GETLISTPOS);
+  const int length = NpIpcInt(winamp, IPC_GETLISTLENGTH);
+  if (pos < 0) return;
+  DWORD_PTR file_ptr = 0;
+  if (!SendMessageTimeoutW(winamp, WM_WA_IPC, static_cast<WPARAM>(pos),
+                           IPC_GETPLAYLISTFILEW, SMTO_ABORTIFHUNG, 250,
+                           &file_ptr) ||
+      !file_ptr) {
+    return;
+  }
+  const wchar_t* raw = reinterpret_cast<const wchar_t*>(file_ptr);
+  const std::wstring file = raw ? raw : L"";
+  if (pos == g_last_track_pos && file == g_last_track_file) return;
+  Log("[track] pos=%d->%d len=%d fm=%d playing=%d file=%s", g_last_track_pos,
+      pos, length, (g_fm_state.active && g_fm_state.cached_fm) ? 1 : 0,
+      NpIpcInt(winamp, IPC_ISPLAYING), WideToUtf8(file).c_str());
+  g_last_track_pos = pos;
+  g_last_track_file = file;
+}
+
+// ---- 整曲预取：提前把下一首下到本地缓存 ----
+std::mutex g_pf_mutex;
+std::condition_variable g_pf_cv;
+std::deque<long long> g_pf_queue;
+std::atomic<bool> g_pf_stop{false};
+std::thread g_pf_thread;
+long long g_pf_last_id = 0;
+ULONGLONG g_pf_last_at = 0;
+
+void PrefetchMain() {
+  for (;;) {
+    long long id = 0;
+    {
+      std::unique_lock<std::mutex> lock(g_pf_mutex);
+      g_pf_cv.wait(lock, [] {
+        return g_pf_stop.load() || !g_pf_queue.empty();
+      });
+      if (g_pf_stop.load() && g_pf_queue.empty()) return;
+      id = g_pf_queue.front();
+      g_pf_queue.pop_front();
+    }
+    std::string body;
+    std::string error;
+    const std::wstring path = L"/prefetch?id=" + std::to_wstring(id) +
+                              L"&level=" +
+                              Utf8ToWide(config::Current()->quality);
+    if (HttpGet(path, &body, &error)) {
+      Log("[prefetch] ok id=%lld %s", id, body.substr(0, 140).c_str());
+    } else {
+      LogWarn("[prefetch] failed id=%lld: %s", id, error.c_str());
+    }
+  }
+}
+
+void EnqueuePrefetch(long long id) {
+  if (id <= 0) return;
+  {
+    std::lock_guard<std::mutex> lock(g_pf_mutex);
+    if (g_pf_queue.size() >= 2) return;
+    g_pf_queue.push_back(id);
+  }
+  g_pf_cv.notify_one();
+}
+
+int NpIpcIntArg(HWND winamp, WPARAM arg, LPARAM command) {
+  DWORD_PTR result = 0;
+  if (!winamp ||
+      !SendMessageTimeoutW(winamp, WM_WA_IPC, arg, command, SMTO_ABORTIFHUNG,
+                           250, &result)) {
+    return -1;
+  }
+  return static_cast<int>(result);
+}
+
+// 当前曲目剩余时间低于阈值时，把下一首（若是网易云流）排进预取队列。
+void MaybePrefetchNextTrack() {
+  const auto settings = config::Current();
+  if (!settings->prefetch) return;
+  HWND winamp = g_plugin.hwndWinampParent;
+  if (!winamp) return;
+  if (NpIpcInt(winamp, IPC_ISPLAYING) != 1) return;
+  const int pos = NpIpcInt(winamp, IPC_GETLISTPOS);
+  const int length = NpIpcInt(winamp, IPC_GETLISTLENGTH);
+  if (pos < 0 || length <= 0 || pos + 1 >= length) return;
+  const int position_ms = NpIpcIntArg(winamp, 0, IPC_GETOUTPUTTIME);
+  const int total_seconds = NpIpcIntArg(winamp, 1, IPC_GETOUTPUTTIME);
+  if (position_ms < 0 || total_seconds <= 0) return;
+  const int remaining = total_seconds - position_ms / 1000;
+  if (remaining > settings->prefetch_lead_seconds) return;
+
+  DWORD_PTR file_ptr = 0;
+  if (!SendMessageTimeoutW(winamp, WM_WA_IPC, static_cast<WPARAM>(pos + 1),
+                           IPC_GETPLAYLISTFILEW, SMTO_ABORTIFHUNG, 250,
+                           &file_ptr) ||
+      !file_ptr) {
+    return;
+  }
+  long long id = 0;
+  if (!StreamSongId(reinterpret_cast<const wchar_t*>(file_ptr), &id)) return;
+  const ULONGLONG now = GetTickCount64();
+  if (id == g_pf_last_id && now - g_pf_last_at < 10ull * 60ull * 1000ull) {
+    return;
+  }
+  g_pf_last_id = id;
+  g_pf_last_at = now;
+  Log("[prefetch] request id=%lld remaining=%d", id, remaining);
+  EnqueuePrefetch(id);
+}
+
 void UpdateOnlineSearchStatus(ViewState* view) {
   if (!view || !view->status || !view->online_search || view->detail_open) {
     return;
@@ -4944,6 +5060,8 @@ LRESULT CALLBACK UiWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
   }
   if (message == WM_TIMER && wparam == kNowPlayingTimerId) {
     PrefetchCurrentCover();
+    LogTrackChange();
+    MaybePrefetchNextTrack();
     EnsureNowPlayingNode();
     if (g_now_playing_item_id) {
       if (ViewState* np = FindView(g_now_playing_item_id)) {
@@ -5060,6 +5178,8 @@ int InitImpl() {
 
   g_stop.store(false);
   g_worker = std::thread(WorkerMain);
+  g_pf_stop.store(false);
+  g_pf_thread = std::thread(PrefetchMain);
   RequestPlaylists(false);
   RequestAlbums(false);
   return 0;
@@ -5082,6 +5202,9 @@ void QuitImpl() {
   g_stall_stop.store(true);
   if (g_stall_thread.joinable()) g_stall_thread.join();
   necloud_ml::UnregisterAlbumArtProvider();
+  g_pf_stop.store(true);
+  g_pf_cv.notify_all();
+  if (g_pf_thread.joinable()) g_pf_thread.join();
   g_stop.store(true);
   g_jobs_cv.notify_all();
   if (g_worker.joinable()) g_worker.join();

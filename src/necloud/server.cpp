@@ -10,6 +10,7 @@
 #include <ctime>
 #include <exception>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 
@@ -19,6 +20,7 @@
 #include "cover_cache.h"
 #include "http_client.h"
 #include "id3.h"
+#include "track_cache.h"
 #include "util.h"
 
 #pragma comment(lib, "ws2_32.lib")
@@ -490,6 +492,21 @@ void HttpServer::HandleClient(SOCKET client) {
     }
   } else if (path == "/api/quality/capabilities") {
     ServeQualityCapabilities(client, QueryParam(target, "ids"), head_only);
+  } else if (path == "/prefetch") {
+    const long long song_id = std::atoll(QueryParam(target, "id").c_str());
+    std::string level = QueryParam(target, "level");
+    if (level.empty()) {
+      level = client_->cookie().find("MUSIC_U=") != std::string::npos
+                  ? config::Current()->quality
+                  : "standard";
+    }
+    if (song_id <= 0) {
+      SendSimple(client, 400, "Bad Request",
+                 "{\"ok\":false,\"error\":\"missing id\"}",
+                 "application/json; charset=utf-8", head_only);
+    } else {
+      ServePrefetch(client, song_id, level, head_only);
+    }
   } else if (path == "/api/playlists") {
     ServeUserPlaylists(client, QueryParam(target, "force") == "1", head_only);
   } else if (path == "/api/playlist/add") {
@@ -621,6 +638,183 @@ void HttpServer::HandleClient(SOCKET client) {
   }
 }
 
+// P2：把「已下载的前缀」和「CDN 上的剩余部分」拼成一条连续响应。
+// 顺序很重要：先确认尾部能拿到 206，再发响应头，避免发了一半接不上。
+bool HttpServer::ServeSongFromPartial(SOCKET client, long long song_id,
+                                      const std::string& level,
+                                      const tracks::Partial& partial,
+                                      const std::string& range_header,
+                                      bool head_only) {
+  std::string error;
+  ResolvedUrl resolved;
+  if (!client_->ResolveUrlV1(song_id, level, &resolved, &error)) {
+    return false;
+  }
+  unsigned long long file_size =
+      resolved.size > 0 ? static_cast<unsigned long long>(resolved.size) : 0;
+  if (file_size == 0) {
+    HttpStream head;
+    if (head.Open(L"HEAD", Utf8ToWide(resolved.url),
+                  CdnHeaders(client_->cookie()), &error)) {
+      file_size = head.content_length();
+    }
+  }
+  if (file_size == 0 || partial.bytes == 0 || partial.bytes > file_size) {
+    return false;
+  }
+
+  SongInfo song;
+  std::string title = "song " + std::to_string(song_id);
+  if (client_->SongDetail(song_id, &song, &error) &&
+      (!song.artist.empty() || !song.name.empty())) {
+    title = song.artist + " - " + song.name;
+  }
+  const std::string tag = BuildId3Tag(
+      song.name.empty() ? title : song.name, song.artist, song.album);
+  const unsigned long long total = file_size + tag.size();
+
+  unsigned long long first = 0;
+  unsigned long long last = total - 1;
+  bool has_range = false;
+  if (!ParseRange(range_header, total, &first, &last, &has_range)) {
+    char body[96];
+    std::snprintf(body, sizeof(body), "invalid range; total=%llu", total);
+    SendSimple(client, 416, "Range Not Satisfiable", body,
+               "text/plain; charset=utf-8", head_only);
+    return true;
+  }
+  const unsigned long long file_first =
+      first > tag.size() ? first - tag.size() : 0;
+  const unsigned long long file_last =
+      last >= tag.size() ? last - tag.size() : 0;
+  const std::string mime =
+      (level == "lossless" || level == "hires") ? "audio/flac" : "audio/mpeg";
+  const std::string range_text =
+      "bytes " + std::to_string(first) + "-" + std::to_string(last) + "/" +
+      std::to_string(total);
+
+  if (head_only) {
+    if (!has_range) {
+      SendString(client, "HTTP/1.1 200 OK\r\nContent-Type: " + mime +
+                             "\r\nContent-Length: " + std::to_string(total) +
+                             "\r\nAccept-Ranges: bytes\r\n"
+                             "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+    } else {
+      SendString(client, "HTTP/1.1 206 Partial Content\r\nContent-Type: " +
+                             mime + "\r\nContent-Length: " +
+                             std::to_string(last - first + 1) +
+                             "\r\nAccept-Ranges: bytes\r\nContent-Range: " +
+                             range_text +
+                             "\r\nCache-Control: no-store\r\n"
+                             "Connection: close\r\n\r\n");
+    }
+    return true;
+  }
+
+  // 从 file_first 开始：先吃 .part，再吃 CDN。
+  const unsigned long long prefix_end = partial.bytes;
+  unsigned long long cursor = file_first;
+  const unsigned long long prefix_stop =
+      cursor < prefix_end ? std::min(file_last + 1, prefix_end) : cursor;
+  cursor = std::max(cursor, prefix_stop);
+
+  std::unique_ptr<HttpStream> tail;
+  if (cursor <= file_last) {
+    std::vector<HttpHeader> headers = CdnHeaders(client_->cookie());
+    char range[96];
+    std::snprintf(range, sizeof(range), "bytes=%llu-%llu", cursor, file_last);
+    headers.emplace_back(L"Range", Utf8ToWide(range));
+    tail = std::make_unique<HttpStream>();
+    if (!tail->Open(L"GET", Utf8ToWide(resolved.url), headers, &error) ||
+        tail->status() != 206) {
+      LogWarn("[partial] tail open failed id=%lld from=%llu: %s", song_id,
+              cursor, error.c_str());
+      return false;
+    }
+  }
+
+  // 尾部已就绪，通知下载端停止，避免同一段字节被下载两次。
+  tracks::RequestCancel(song_id, level);
+
+  if (!has_range) {
+    SendString(client, "HTTP/1.1 200 OK\r\nContent-Type: " + mime +
+                           "\r\nContent-Length: " + std::to_string(total) +
+                           "\r\nAccept-Ranges: bytes\r\n"
+                           "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+  } else if (!SendString(
+                 client, "HTTP/1.1 206 Partial Content\r\nContent-Type: " +
+                             mime + "\r\nContent-Length: " +
+                             std::to_string(last - first + 1) +
+                             "\r\nAccept-Ranges: bytes\r\nContent-Range: " +
+                             range_text +
+                             "\r\nCache-Control: no-store\r\n"
+                             "Connection: close\r\n\r\n")) {
+    return true;
+  }
+
+  const unsigned long long body_len = last - first + 1;
+  unsigned long long sent = 0;
+  char buffer[64 * 1024];
+
+  if (first < tag.size()) {
+    const unsigned long long tag_end =
+        std::min<unsigned long long>(last + 1, tag.size());
+    if (!SendAll(client, tag.data() + first, tag_end - first)) return true;
+    sent += tag_end - first;
+  }
+
+  if (prefix_stop > file_first) {
+    HANDLE file = CreateFileW(
+        partial.path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+      LogWarn("[partial] prefix open failed id=%lld", song_id);
+      return true;
+    }
+    LARGE_INTEGER offset = {};
+    offset.QuadPart = static_cast<LONGLONG>(file_first);
+    SetFilePointerEx(file, offset, nullptr, FILE_BEGIN);
+    unsigned long long remaining = prefix_stop - file_first;
+    while (remaining > 0) {
+      const DWORD want = static_cast<DWORD>(
+          std::min<unsigned long long>(sizeof(buffer), remaining));
+      DWORD read = 0;
+      if (!ReadFile(file, buffer, want, &read, nullptr) || read == 0) break;
+      if (!SendAll(client, buffer, read)) {
+        CloseHandle(file);
+        return true;
+      }
+      remaining -= read;
+      sent += read;
+    }
+    CloseHandle(file);
+  }
+
+  if (tail) {
+    while (sent < body_len) {
+      DWORD read = 0;
+      if (!tail->Read(buffer, sizeof(buffer), &read, &error) || read == 0) {
+        break;
+      }
+      const unsigned long long room = body_len - sent;
+      const DWORD keep =
+          static_cast<DWORD>(std::min<unsigned long long>(read, room));
+      if (keep == 0) break;
+      if (!SendAll(client, buffer, keep)) return true;
+      sent += keep;
+    }
+  }
+
+  if (sent < body_len) {
+    LogWarn("[partial] short id=%lld sent=%llu/%llu", song_id, sent, body_len);
+  } else {
+    LogDebug("[partial] ok id=%lld prefix=%llu bytes=%llu", song_id,
+             prefix_stop - file_first, body_len);
+  }
+  return true;
+}
+
 void HttpServer::ServeSong(SOCKET client, long long song_id,
                            const std::string& level,
                            const std::string& range_header, bool head_only) {
@@ -632,7 +826,23 @@ void HttpServer::ServeSong(SOCKET client, long long song_id,
 #endif
   std::string error;
   ResolvedUrl resolved;
-  if (!client_->ResolveUrlV1(song_id, level, &resolved, &error)) {
+  // 命中整曲缓存就不必再解析 CDN 直链：这一步在缓存失效时要 200–400 ms。
+  const std::wstring cached_path = tracks::LookupPath(song_id, level);
+  if (cached_path.empty()) {
+    // P2：下一首还没下完时，先播已下载的部分，尾部从 CDN 续。
+    // 最小前缀按「≥2 秒音频」估算：320k ≈ 40 KB/s，无损 ≈ 240 KB/s。
+    const unsigned long long min_head =
+        (level == "lossless" || level == "hires") ? 512ull * 1024
+                                                  : 256ull * 1024;
+    tracks::Partial partial;
+    if (tracks::LookupPartial(song_id, level, min_head, &partial) &&
+        ServeSongFromPartial(client, song_id, level, partial, range_header,
+                             head_only)) {
+      return;
+    }
+  }
+  if (cached_path.empty() &&
+      !client_->ResolveUrlV1(song_id, level, &resolved, &error)) {
     LogWarn("[server] resolve %lld failed: %s", song_id, error.c_str());
     SendSimple(client, 404, "Not Found", "unavailable: " + error,
                "text/plain; charset=utf-8", head_only);
@@ -650,6 +860,9 @@ void HttpServer::ServeSong(SOCKET client, long long song_id,
                                 song.artist, song.album);
   unsigned long long file_size =
       resolved.size > 0 ? static_cast<unsigned long long>(resolved.size) : 0;
+  if (!cached_path.empty()) {
+    file_size = tracks::FileSize(cached_path);
+  }
   if (file_size == 0) {
     HttpStream head;
     if (head.Open(L"HEAD", Utf8ToWide(resolved.url),
@@ -673,7 +886,11 @@ void HttpServer::ServeSong(SOCKET client, long long song_id,
                "text/plain; charset=utf-8", head_only);
     return;
   }
-  std::string mime = MimeForType(resolved.type);
+  const std::string mime =
+      cached_path.empty()
+          ? MimeForType(resolved.type)
+          : (level == "lossless" || level == "hires" ? "audio/flac"
+                                                     : "audio/mpeg");
   auto send_headers = [&](int status, const char* reason,
                           unsigned long long length,
                           const std::string& content_range) {
@@ -688,8 +905,11 @@ void HttpServer::ServeSong(SOCKET client, long long song_id,
     return SendString(client, header);
   };
 
-  HttpStream upstream;
+  auto upstream = std::make_unique<HttpStream>();
   bool stream_body = false;
+  // 这两个在两条分支里都要用，提到外面供流式循环做长度封顶。
+  unsigned long long body_first = 0;
+  unsigned long long body_last = file_size ? file_size - 1 : 0;
   if (!has_range) {
     if (head_only) {
       SendString(client,
@@ -699,26 +919,30 @@ void HttpServer::ServeSong(SOCKET client, long long song_id,
                      "Connection: close\r\n\r\n");
       return;
     }
-    if (!upstream.Open(L"GET", Utf8ToWide(resolved.url),
-                       CdnHeaders(client_->cookie()), &error)) {
-      SendSimple(client, 502, "Bad Gateway", error,
-                 "text/plain; charset=utf-8", head_only);
-      return;
-    }
-    if (upstream.status() != 200 && upstream.status() != 206) {
-      char body[96];
-      std::snprintf(body, sizeof(body), "CDN HTTP %lu", upstream.status());
-      SendSimple(client, 502, "Bad Gateway", body,
-                 "text/plain; charset=utf-8", head_only);
-      return;
+    if (cached_path.empty()) {
+      if (!upstream->Open(L"GET", Utf8ToWide(resolved.url),
+                         CdnHeaders(client_->cookie()), &error)) {
+        SendSimple(client, 502, "Bad Gateway", error,
+                   "text/plain; charset=utf-8", head_only);
+        return;
+      }
+      if (upstream->status() != 200 && upstream->status() != 206) {
+        char body[96];
+        std::snprintf(body, sizeof(body), "CDN HTTP %lu", upstream->status());
+        SendSimple(client, 502, "Bad Gateway", body,
+                   "text/plain; charset=utf-8", head_only);
+        return;
+      }
     }
     if (!send_headers(200, "OK", total, "") || !SendString(client, tag)) return;
     stream_body = true;
   } else {
     unsigned long long tag_end = std::min<unsigned long long>(last + 1, tag.size());
-    bool need_file = last >= tag.size();
+    bool need_file = cached_path.empty() && last >= tag.size();
     unsigned long long file_first = first > tag.size() ? first - tag.size() : 0;
     unsigned long long file_last = last >= tag.size() ? last - tag.size() : 0;
+    body_first = file_first;
+    body_last = file_last;
     char range_text[128];
     std::snprintf(range_text, sizeof(range_text), "bytes %llu-%llu/%llu", first,
                   last, total);
@@ -736,21 +960,22 @@ void HttpServer::ServeSong(SOCKET client, long long song_id,
       std::snprintf(range, sizeof(range), "bytes=%llu-%llu", file_first,
                     file_last);
       headers.emplace_back(L"Range", Utf8ToWide(range));
-      if (!upstream.Open(L"GET", Utf8ToWide(resolved.url), headers, &error)) {
+      if (!upstream->Open(L"GET", Utf8ToWide(resolved.url), headers, &error)) {
         SendSimple(client, 502, "Bad Gateway", error,
                    "text/plain; charset=utf-8", head_only);
         return;
       }
-      if (upstream.status() != 206) {
+      if (upstream->status() != 206) {
         char body[96];
         std::snprintf(body, sizeof(body), "CDN ignored Range: HTTP %lu",
-                      upstream.status());
+                      upstream->status());
         SendSimple(client, 502, "Bad Gateway", body,
                    "text/plain; charset=utf-8", head_only);
         return;
       }
-      stream_body = !head_only;
     }
+    // 缓存命中时不需要上游，但 body 仍要从本地文件发出去。
+    stream_body = !head_only;
     if (!send_headers(206, "Partial Content", last - first + 1, range_text)) {
       return;
     }
@@ -760,13 +985,210 @@ void HttpServer::ServeSong(SOCKET client, long long song_id,
   }
 
   if (!stream_body) return;
+  // 响应头已经声明了确定长度，body 必须严格等长：
+  // 多发会破坏 HTTP 分帧，少发会让 Winamp 认为曲目结束并跳到下一首。
+  const unsigned long long body_limit =
+      body_last >= body_first ? body_last - body_first + 1 : 0;
+  unsigned long long sent = 0;
   char buffer[64 * 1024];
-  for (;;) {
-    DWORD read = 0;
-    if (!upstream.Read(buffer, sizeof(buffer), &read, &error)) break;
-    if (read == 0) break;
-    if (!SendAll(client, buffer, read)) break;
+  if (!cached_path.empty()) {
+    HANDLE file = CreateFileW(
+        cached_path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+      LogWarn("[stream] cache open failed id=%lld", song_id);
+      return;
+    }
+    LARGE_INTEGER offset = {};
+    offset.QuadPart = static_cast<LONGLONG>(body_first);
+    SetFilePointerEx(file, offset, nullptr, FILE_BEGIN);
+    while (sent < body_limit) {
+      const DWORD want =
+          static_cast<DWORD>(std::min<unsigned long long>(sizeof(buffer),
+                                                          body_limit - sent));
+      DWORD read = 0;
+      if (!ReadFile(file, buffer, want, &read, nullptr) || read == 0) break;
+      if (!SendAll(client, buffer, read)) {
+        CloseHandle(file);
+        return;
+      }
+      sent += read;
+    }
+    CloseHandle(file);
+    if (sent < body_limit) {
+      LogWarn("[stream] cache short id=%lld sent=%llu/%llu", song_id, sent,
+              body_limit);
+    }
+    return;
   }
+  // 上游中途断开时用 Range 续上剩余字节，最多 3 次。
+  for (int attempt = 0;; ++attempt) {
+    for (;;) {
+      DWORD read = 0;
+      if (!upstream->Read(buffer, sizeof(buffer), &read, &error)) {
+        LogWarn("[stream] read error id=%lld sent=%llu/%llu: %s", song_id, sent,
+                body_limit, error.c_str());
+        break;
+      }
+      if (read == 0) break;
+      const unsigned long long room = body_limit - sent;
+      const DWORD keep =
+          static_cast<DWORD>(std::min<unsigned long long>(read, room));
+      if (keep == 0) {
+        LogWarn("[stream] over-send id=%lld sent=%llu limit=%llu", song_id, sent,
+                body_limit);
+        return;
+      }
+      if (!SendAll(client, buffer, keep)) return;
+      sent += keep;
+    }
+    if (sent >= body_limit) break;
+    if (attempt >= 3) break;
+    std::vector<HttpHeader> headers = CdnHeaders(client_->cookie());
+    char range[96];
+    std::snprintf(range, sizeof(range), "bytes=%llu-%llu", body_first + sent,
+                  body_last);
+    headers.emplace_back(L"Range", Utf8ToWide(range));
+    auto retry = std::make_unique<HttpStream>();
+    if (!retry->Open(L"GET", Utf8ToWide(resolved.url), headers, &error) ||
+        retry->status() != 206) {
+      LogWarn("[stream] resume failed id=%lld sent=%llu/%llu: %s", song_id, sent,
+              body_limit, error.c_str());
+      break;
+    }
+    LogWarn("[stream] resume id=%lld from=%llu try=%d", song_id,
+            body_first + sent, attempt + 1);
+    upstream = std::move(retry);
+  }
+  if (sent < body_limit) {
+    LogWarn("[stream] short id=%lld sent=%llu/%llu", song_id, sent, body_limit);
+  }
+}
+
+// 预取整首曲子到本地缓存（栈式 LRU）。命中直接返回，重复请求不会重复下载。
+void HttpServer::ServePrefetch(SOCKET client, long long song_id,
+                               const std::string& level, bool head_only) {
+  auto reply = [&](const char* state, bool cached, unsigned long long bytes,
+                   const std::string& error) {
+    cJSON* root = cJSON_CreateObject();
+    if (!root) return;
+    cJSON_AddBoolToObject(root, "ok", error.empty() ? 1 : 0);
+    cJSON_AddStringToObject(root, "state", state);
+    cJSON_AddBoolToObject(root, "cached", cached ? 1 : 0);
+    cJSON_AddNumberToObject(root, "bytes", static_cast<double>(bytes));
+    cJSON_AddNumberToObject(root, "id", static_cast<double>(song_id));
+    cJSON_AddStringToObject(root, "error", error.c_str());
+    char* text = cJSON_PrintUnformatted(root);
+    std::string out = text ? text : "{}";
+    if (text) cJSON_free(text);
+    cJSON_Delete(root);
+    SendSimple(client, 200, "OK", out, "application/json; charset=utf-8",
+               head_only);
+  };
+
+  if (!tracks::LookupPath(song_id, level).empty()) {
+    reply("cached", true,
+          tracks::FileSize(tracks::FinalPath(song_id, level)), "");
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(prefetch_mutex_);
+    if (!prefetch_running_.insert(song_id).second) {
+      reply("running", false, 0, "");
+      return;
+    }
+  }
+
+  std::string error;
+  ResolvedUrl resolved;
+  unsigned long long written = 0;
+  auto finish = [&](const char* state, const std::string& err) {
+    {
+      std::lock_guard<std::mutex> lock(prefetch_mutex_);
+      prefetch_running_.erase(song_id);
+    }
+    reply(state, false, written, err);
+  };
+
+  if (!client_->ResolveUrlV1(song_id, level, &resolved, &error)) {
+    LogWarn("[prefetch] resolve %lld failed: %s", song_id, error.c_str());
+    finish("failed", error);
+    return;
+  }
+  const std::string actual = resolved.level.empty() ? level : resolved.level;
+  // 缓存键用「请求档位」：播放端查询的也是这个值。实际生效档位只用于日志，
+  // 否则 hires 被降级成 lossless 时，缓存永远命中不了。
+  const std::wstring part = tracks::PartPath(song_id, level);
+  const std::wstring final_path = tracks::FinalPath(song_id, level);
+  if (part.empty() || final_path.empty()) {
+    finish("failed", "cache path unavailable");
+    return;
+  }
+
+  const ULONGLONG started = GetTickCount64();
+  HttpStream upstream;
+  if (!upstream.Open(L"GET", Utf8ToWide(resolved.url),
+                     CdnHeaders(client_->cookie()), &error)) {
+    LogWarn("[prefetch] open %lld failed: %s", song_id, error.c_str());
+    finish("failed", error);
+    return;
+  }
+  if (upstream.status() != 200 && upstream.status() != 206) {
+    finish("failed", "CDN HTTP " + std::to_string(upstream.status()));
+    return;
+  }
+  tracks::ClearCancel(song_id, level);
+  // 允许播放端在下载过程中读取 .part（P2 部分缓存）。
+  HANDLE file = CreateFileW(
+      part.c_str(), GENERIC_WRITE,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    finish("failed", "cannot open cache file");
+    return;
+  }
+  char buffer[64 * 1024];
+  bool io_ok = true;
+  bool cancelled = false;
+  for (;;) {
+    if (tracks::IsCancelled(song_id, level)) {
+      cancelled = true;
+      break;
+    }
+    DWORD read = 0;
+    if (!upstream.Read(buffer, sizeof(buffer), &read, &error) || read == 0) {
+      break;
+    }
+    DWORD wrote = 0;
+    if (!WriteFile(file, buffer, read, &wrote, nullptr) || wrote != read) {
+      io_ok = false;
+      error = "cache write failed";
+      break;
+    }
+    written += read;
+  }
+  CloseHandle(file);
+  if (cancelled) {
+    // 播放端已接管这段字节，保留 .part 让它继续读，别在这里删。
+    Log("[prefetch] cancelled id=%lld written=%llu", song_id, written);
+    finish("cancelled", "");
+    return;
+  }
+  if (!io_ok || written == 0) {
+    DeleteFileW(part.c_str());
+    finish("failed", error.empty() ? "empty download" : error);
+    return;
+  }
+  if (!tracks::Commit(part, final_path)) {
+    finish("failed", "commit failed");
+    return;
+  }
+  tracks::Prune(60000);
+  Log("[prefetch] ready id=%lld level=%s bytes=%llu ms=%llu", song_id,
+      actual.c_str(), written,
+      static_cast<unsigned long long>(GetTickCount64() - started));
+  finish("ready", "");
 }
 
 void HttpServer::ServeCover(SOCKET client, long long song_id,

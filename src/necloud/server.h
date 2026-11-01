@@ -6,12 +6,14 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_set>
 #include <vector>
 
 #include "netease.h"
+#include "track_cache.h"
 
 namespace necloud {
 
@@ -32,6 +34,13 @@ class HttpServer {
   void HandleClient(SOCKET client);
   void ServeSong(SOCKET client, long long song_id, const std::string& level,
                  const std::string& range_header, bool head_only);
+  // P2：用未下完的 .part 前缀 + CDN 尾部拼出完整响应。true 表示已处理。
+  bool ServeSongFromPartial(SOCKET client, long long song_id,
+                            const std::string& level,
+                            const tracks::Partial& partial,
+                            const std::string& range_header, bool head_only);
+  void ServePrefetch(SOCKET client, long long song_id,
+                     const std::string& level, bool head_only);
   void ServePlaylist(SOCKET client, const std::string& ids,
                      const std::string& playlist_id, bool liked, bool recent,
                      bool daily, bool fm, bool fm_reset, int fm_count,
@@ -81,6 +90,9 @@ class HttpServer {
 
   // 音质能力探测结果，10 分钟内复用，避免每次打开设置页都打一轮接口。
   std::mutex caps_mutex_;
+  // 预取单飞：同一个 id 不会被两个请求同时下载。
+  std::mutex prefetch_mutex_;
+  std::set<long long> prefetch_running_;
   bool caps_valid_ = false;
   unsigned long long caps_expires_ = 0;
   bool caps_logged_in_ = false;

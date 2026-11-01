@@ -55,7 +55,13 @@ constexpr char kDefaultIni[] =
     "quality=exhigh\r\n"
     "; Resolved CDN URL memory cache: ttl 30..3600 s, entries 0..4096 (0 = off)\r\n"
     "url_cache_ttl_seconds=300\r\n"
-    "url_cache_entries=256\r\n";
+    "url_cache_entries=256\r\n"
+    "; Whole-track prefetch: 1 = on, 0 = stream only.\r\n"
+    "prefetch=1\r\n"
+    "; Start fetching the next track when this many seconds remain.\r\n"
+    "prefetch_lead_seconds=90\r\n"
+    "; LRU cache for prefetched tracks (oldest-played evicted first).\r\n"
+    "prefetch_cache_mb=512\r\n";
 
 struct FileStamp {
   bool valid = false;
@@ -252,6 +258,16 @@ Settings Load() {
       ParseInt(Lookup(entries, "playback", "url_cache_entries"),
                settings.url_cache_entries),
       0, 4096);
+  settings.prefetch =
+      ParseInt(Lookup(entries, "playback", "prefetch"), 1) != 0;
+  settings.prefetch_lead_seconds = Clamp(
+      ParseInt(Lookup(entries, "playback", "prefetch_lead_seconds"),
+               settings.prefetch_lead_seconds),
+      10, 600);
+  settings.prefetch_cache_mb = Clamp(
+      ParseInt(Lookup(entries, "playback", "prefetch_cache_mb"),
+               settings.prefetch_cache_mb),
+      32, 16384);
   return settings;
 }
 

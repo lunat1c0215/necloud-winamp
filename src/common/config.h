@@ -32,6 +32,10 @@ struct Settings {
   std::string quality = "exhigh";
   int url_cache_ttl_seconds = 300;
   int url_cache_entries = 256;
+  // 整曲预取（栈式 LRU 缓存）
+  bool prefetch = true;
+  int prefetch_lead_seconds = 90;
+  int prefetch_cache_mb = 512;
 };
 
 // Returns a process-wide snapshot. The snapshot is refreshed automatically

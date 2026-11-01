@@ -30,7 +30,11 @@ HINTERNET OpenSession(std::string* error) {
     if (error) *error = Win32ErrorText(GetLastError());
     return nullptr;
   }
-  WinHttpSetTimeouts(session, 10000, 10000, 20000, 30000);
+  // resolve / connect / send / receive。
+  // receive 是「两次收到数据之间的最长间隔」：音频流一旦连续 6 秒没有字节，
+  // 基本就是 CDN 卡死，宁可断开重连（ServeSong 会用 Range 续传），
+  // 也不要把 30 秒的静音交给用户。
+  WinHttpSetTimeouts(session, 10000, 10000, 20000, 6000);
   DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
   WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirect,
                    sizeof(redirect));
