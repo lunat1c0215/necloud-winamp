@@ -1,0 +1,89 @@
+# NECloud for Winamp
+
+把网易云音乐接进 Winamp 媒体库的原生插件。没有独立播放器窗口，
+歌单、播放、封面、快捷键全部走 Winamp 自己的媒体库和播放列表。
+
+> 两个 DLL：`gen_necloud.dll`（登录 / HTTP 源 / 会话）与 `ml_necloud.dll`
+> （媒体库树 / 列表视图 / 设置页）。
+
+## 功能
+
+- **登录**：扫码或账号密码，会话用 DPAPI 加密保存在本机
+- **媒体库树**：我喜欢的音乐、每日推荐、私人 FM、最近播放、
+  我创建的歌单、我收藏的歌单、收藏的专辑、在线搜索、账号与设置
+- **原生播放**：内嵌 HTTP 源，支持 Range 拖动、ID3、封面，
+  播放列表里显示「歌手 - 歌名」而不是 URL
+- **私人 FM**：首批 9 首写入原生播放列表，播到尾部自动续接；
+  右侧镜像列表可收藏、可定位；不修改用户的 shuffle / repeat 设置
+- **收藏与歌单**：右键收藏单曲；右键「添加到歌单」只列自己创建的歌单
+- **在线搜索**：单曲 / 专辑 / 歌单，分页滚动加载，专辑与歌单可进详情
+- **音质**：标准 / 较高 / 极高 / 无损 / Hi-Res，按会员档位自动置灰
+- **设置页**：缓存、播放、界面、诊断四组，并注册为 Winamp 首选项页
+- **缓存**：接口响应、封面、直链、列表快照，都有容量与保留期上限
+
+## 构建
+
+需要 Visual Studio 2022 Build Tools（x86）。
+
+```bat
+cd src\necloud
+build.bat
+
+cd ..\ml_necloud
+build.bat
+```
+
+把产物复制到 Winamp 目录：
+
+```text
+src\necloud\gen_necloud.dll      -> <Winamp>\Plugins\gen_necloud.dll
+src\ml_necloud\ml_necloud.dll    -> <Winamp>\Plugins\ml_necloud.dll
+```
+
+## 配置
+
+首次运行会生成 `%APPDATA%\Winamp\necloud.ini`，设置页修改的就是这个文件。
+
+关键项：
+
+| 段 | 键 | 说明 |
+|---|---|---|
+| `[server]` | `port` | 本地 HTTP 端口，0 = 自动 |
+| `[playback]` | `quality` | `standard` / `higher` / `exhigh` / `lossless` / `hires` |
+| `[cache]` | `max_mb`、`cover_max_mb` | 接口 / 封面缓存上限 |
+| `[ml]` | `refresh_seconds` | 歌单树刷新间隔 |
+| `[log]` | `level` | 0 debug / 1 info / 2 warn / 3 error |
+
+日志在 `%APPDATA%\Winamp\necloud.log`，超过 2 MB 自动轮转。
+
+## 目录
+
+```text
+src/necloud       gen 插件：登录、HTTP 源、网易云 API、会话
+src/ml_necloud    ml 插件：媒体库树、列表视图、设置页、私人 FM
+src/common        配置、缓存、直链缓存（两个 DLL 共用）
+src/sdk           Winamp 插件 SDK 头文件
+src/third_party   cJSON
+tools             诊断脚本（树结构、压测、缓存试探等）
+docs/DEVELOPMENT.md  开发记录：SDK 契约、逆向结论、逐项改动与验证数据
+```
+
+## 兼容性
+
+- Winamp 5.666 x86
+- 经典 2.x 皮肤与现代皮肤都可以用
+- 经典皮肤尺寸只有 100% / 200%（Winamp 自身限制），
+  现代皮肤可以直接拖边缘缩放
+
+## 已知限制
+
+- 私人 FM 的队列就是原生播放列表，切到别的歌单并播放后 FM 会话结束
+- 播放行为不回写网易云听歌记录（未实现 scrobble）
+- 私人 FM 暂无「不喜欢」反馈
+- Hi-Res 需要黑胶 SVIP；没有 SVIP 时该档位会置灰并在播放时降级
+
+## 第三方
+
+- `src/third_party/cjson`：cJSON，MIT
+- `src/sdk`：Winamp 插件 SDK 头文件，版权归 Nullsoft / Winamp 所有，
+  仅用于编译插件

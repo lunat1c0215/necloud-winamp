@@ -1,0 +1,45 @@
+# 第三方软件与逆向产物（不入库）
+/Winamp/
+/re/
+/backup/
+/artifacts/
+/ne-proxy/
+/out/
+/docs/*.png
+/docs/*.bin
+
+# 与插件无关的本地文件
+/_*
+/cas_login.html
+/cupk_cas_full.html
+/cupk_cas_pentest_report.md
+/eams_pentest_report.md
+/memshell_injection_example.txt
+/memshell_injection_full.java
+
+# 构建产物
+src/**/*.obj
+src/**/*.dll
+src/**/*.exe
+src/**/*.lib
+src/**/*.exp
+src/**/*.pdb
+src/**/*.res
+src/**/*.ilk
+src/**/*.idb
+tools/*.exe
+tools/*.obj
+*.user
+*.suo
+.vs/
+
+# WebView2 SDK：只保留编译需要的头文件和 x86 静态库
+/src/third_party/webview2/build/native/x64/
+/src/third_party/webview2/build/native/arm64/
+/src/third_party/webview2/lib/
+/src/third_party/webview2/lib_manual/
+/src/third_party/webview2/runtimes/
+/src/third_party/webview2/tools/
+
+# 二进制抓包残留
+/docs/stream-head.bin

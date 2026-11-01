@@ -1,0 +1,8 @@
+#include <windows.h>
+#include "settings_prefs.h"
+
+IDD_NECLOUD_PREFS DIALOGEX 0, 0, 320, 250
+STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN
+FONT 9, "MS Shell Dlg", 400, 0, 0x1
+BEGIN
+END
