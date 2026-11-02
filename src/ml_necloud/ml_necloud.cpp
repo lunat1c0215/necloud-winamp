@@ -76,6 +76,8 @@ constexpr int kKindSongId = 5;
 constexpr int kKindAlbumId = 6;
 constexpr int kKindPlaylistId = 7;
 constexpr int kBackButtonId = 8;
+constexpr int kLocateButtonId = 9;
+constexpr UINT kLvmScroll = 0x1000 + 20;  // LVM_SCROLL
 constexpr UINT_PTR kFilterTimerId = 0x4E46;
 constexpr UINT kMenuLike = 1;
 // 「添加到歌单」子菜单的命令 ID 从这里开始，索引对应 g_add_menu_ids。
@@ -395,6 +397,7 @@ struct ViewState {
   HWND list = nullptr;
   HWND search = nullptr;
   HWND search_button = nullptr;
+  HWND locate_button = nullptr;
   HWND kind_buttons[3] = {nullptr, nullptr, nullptr};
   HWND back_button = nullptr;
   HWND status = nullptr;
@@ -1068,13 +1071,23 @@ void LayoutChildren(ViewState* view, int width, int height) {
       edit_x = 4 + 3 * (kind_width + 2) + 4;
     }
     int edit_width = std::max(0, width - 8);
+    // 右侧按钮从外往里排：「定位」在最右，「搜索」在它左边。
+    int right = width - 4;
+    if (view->locate_button) {
+      const int button_width = 58;
+      const int button_x = std::max(4, right - button_width);
+      MoveWindow(view->locate_button, button_x, 3,
+                 std::max(0, right - button_x), 24, TRUE);
+      right = button_x - 4;
+    }
     if (view->search_button) {
       const int button_width = 58;
-      const int button_x = std::max(4, width - 4 - button_width);
+      const int button_x = std::max(4, right - button_width);
       MoveWindow(view->search_button, button_x, 3,
-                 std::max(0, width - 4 - button_x), 24, TRUE);
-      edit_width = std::max(0, button_x - 8 - edit_x);
+                 std::max(0, right - button_x), 24, TRUE);
+      right = button_x - 4;
     }
+    edit_width = std::max(0, right - 4 - edit_x);
     MoveWindow(view->search, edit_x, 3, edit_width, 24, TRUE);
     top = 30;
   }
@@ -1568,6 +1581,69 @@ void MaybePrefetchNextTrack() {
   g_pf_last_at = now;
   Log("[prefetch] request id=%lld remaining=%d", id, remaining);
   EnqueuePrefetch(id);
+}
+
+// 定位到当前播放曲目。通用实现：任一曲目视图都能用，入口按需打开。
+enum class RevealState { Ok, NotNetease, NotInList, Filtered };
+
+RevealState RevealCurrentTrack(ViewState* view) {
+  if (!view || !view->list) return RevealState::NotNetease;
+  HWND winamp = g_plugin.hwndWinampParent;
+  if (!winamp) return RevealState::NotNetease;
+  const int pos = NpIpcInt(winamp, IPC_GETLISTPOS);
+  if (pos < 0) return RevealState::NotNetease;
+  DWORD_PTR file_ptr = 0;
+  if (!SendMessageTimeoutW(winamp, WM_WA_IPC, static_cast<WPARAM>(pos),
+                           IPC_GETPLAYLISTFILEW, SMTO_ABORTIFHUNG, 250,
+                           &file_ptr) ||
+      !file_ptr) {
+    return RevealState::NotNetease;
+  }
+  long long id = 0;
+  if (!StreamSongId(reinterpret_cast<const wchar_t*>(file_ptr), &id)) {
+    return RevealState::NotNetease;
+  }
+  auto row = view->row_by_id.find(id);
+  if (row == view->row_by_id.end()) {
+    // 不在可见行里：区分「列表里没有」和「被搜索过滤掉了」。
+    for (const TrackEntry& track : view->tracks) {
+      if (track.id == id) return RevealState::Filtered;
+    }
+    return RevealState::NotInList;
+  }
+  ListView_SetItemState(view->list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+  ListView_SetItemState(view->list, row->second, LVIS_SELECTED | LVIS_FOCUSED,
+                        LVIS_SELECTED | LVIS_FOCUSED);
+  ListView_EnsureVisible(view->list, row->second, FALSE);
+  // 让目标行停在列表垂直中间：取它的实际矩形，算出与中线的差值再滚动。
+  // 列表控件没有“设置首行”的消息，只能靠 LVM_SCROLL 调整。
+  RECT item = {};
+  RECT client = {};
+  if (ListView_GetItemRect(view->list, row->second, &item, LVIR_BOUNDS) &&
+      GetClientRect(view->list, &client)) {
+    // 行区域从表头下方开始，居中要按这块区域算，否则会偏一行。
+    int header_height = 0;
+    HWND header = reinterpret_cast<HWND>(
+        SendMessageW(view->list, 0x1000 + 31, 0, 0));  // LVM_GETHEADER
+    if (header) {
+      RECT header_rect = {};
+      if (GetWindowRect(header, &header_rect)) {
+        header_height = header_rect.bottom - header_rect.top;
+      }
+    }
+    const int item_height = item.bottom - item.top;
+    const int row_area_height =
+        std::max(0, static_cast<int>(client.bottom) - header_height);
+    const int target_top =
+        header_height + std::max(0, (row_area_height - item_height) / 2);
+    const int dy = item.top - target_top;
+    if (dy != 0) {
+      SendMessageW(view->list, kLvmScroll, 0, static_cast<LPARAM>(dy));
+    }
+  }
+  SetFocus(view->list);
+  Log("[ml] locate id=%lld row=%d", id, row->second);
+  return RevealState::Ok;
 }
 
 void UpdateOnlineSearchStatus(ViewState* view) {
@@ -2397,6 +2473,32 @@ LRESULT CALLBACK ViewWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
         StartOnlineSearch(view);
         return 0;
       }
+      if (view && view->locate_button &&
+          LOWORD(wparam) == kLocateButtonId &&
+          HIWORD(wparam) == BN_CLICKED) {
+        switch (RevealCurrentTrack(view)) {
+          case RevealState::Ok:
+            // 成功时不覆盖「共 N 首」状态，滚动和选中本身就是反馈。
+            break;
+          case RevealState::Filtered:
+            if (view->status) {
+              SetWindowTextW(view->status,
+                              L"当前播放曲目被搜索条件过滤掉了");
+            }
+            break;
+          case RevealState::NotInList:
+            if (view->status) {
+              SetWindowTextW(view->status, L"当前播放曲目不在本列表中");
+            }
+            break;
+          default:
+            if (view->status) {
+              SetWindowTextW(view->status, L"当前播放的不是网易云曲目");
+            }
+            break;
+        }
+        return 0;
+      }
       if (view && view->online_search && HIWORD(wparam) == BN_CLICKED) {
         const int id = LOWORD(wparam);
         if (id == kKindSongId) {
@@ -2709,6 +2811,18 @@ ViewState* CreateView(UINT_PTR item, HWND parent) {
             g_instance, nullptr);
         if (view->back_button) {
           SendMessageW(view->back_button, WM_SETFONT,
+                       reinterpret_cast<WPARAM>(font), TRUE);
+        }
+      } else if (item == kLikedId) {
+        // 「我喜欢的音乐」：一键定位到当前正在播放的那首。
+        view->locate_button = CreateWindowExW(
+            0, L"BUTTON", L"定位",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 24,
+            hwnd,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kLocateButtonId)),
+            g_instance, nullptr);
+        if (view->locate_button) {
+          SendMessageW(view->locate_button, WM_SETFONT,
                        reinterpret_cast<WPARAM>(font), TRUE);
         }
       }

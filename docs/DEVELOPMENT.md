@@ -4565,3 +4565,50 @@ first_diff=-1  compared=8337645
 - 两个 DLL 补了 `VERSIONINFO`，文件属性能看到 1.0.1.1
 - 新增 `src/necloud/track_cache.{h,cpp}`
 - P3（预取两首）、P4（纯内存模式）不做
+
+---
+
+# 1.0.1.2：喜欢的音乐「定位」
+
+## 交互
+
+「我喜欢的音乐」右上角多一个「定位」按钮，点击后把正在播放的那首滚到
+列表垂直中间并选中。
+
+## 实现
+
+```cpp
+RevealState RevealCurrentTrack(ViewState* view);
+```
+
+- 用 `IPC_GETLISTPOS` + `IPC_GETPLAYLISTFILEW` 拿当前曲目的 song id，
+  不依赖标题（标题可能重复或被编辑）。
+- 通过 `view->row_by_id` 找到可见行；找不到时区分「不在列表」和
+  「被搜索过滤掉」两种失败原因。
+- **不碰搜索框**：被过滤时只提示，不清空用户的搜索词。
+
+居中：
+
+```cpp
+ListView_GetItemRect(row)   // 该行当前矩形
+LVM_GETHEADER               // 表头高度
+target_top = 表头 + (行区域高度 - 行高) / 2
+LVM_SCROLL(0, item.top - target_top)
+```
+
+两个坑：
+
+1. 列表控件**没有** `LVM_SETTOPINDEX`，必须用 `LVM_SCROLL` 按像素滚动；
+2. 客户区包含表头，按整个客户区算中线会偏一行。
+
+## 验证
+
+```text
+top_before = 0
+top_after  = 90      // row 96, per_page 12, 期望 96 - 6 = 90
+row        = 96
+```
+
+边界：靠近顶部的行会 clamp 到 0，不会滚出空白。
+
+函数是通用的，后续给歌单详情 / 每日推荐 / 专辑详情加同样的入口只需几行。
