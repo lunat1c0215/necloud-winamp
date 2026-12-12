@@ -28,7 +28,9 @@
 #include <vector>
 
 #include "album_art_provider.h"
+#include "lyric_window.h"
 #include "settings_dialog.h"
+#include "tree_ids.h"
 #include "../common/config.h"
 #include "../necloud/http_client.h"
 #include "../necloud/login_dialog.h"
@@ -41,30 +43,13 @@ namespace {
 
 using namespace necloud;
 
-constexpr UINT_PTR kRootId = 0x4E430001;
-constexpr UINT_PTR kLikedId = 0x4E430002;
-constexpr UINT_PTR kRecentId = 0x4E430003;
-constexpr UINT_PTR kCreatedPlaylistsId = 0x4E430004;
-constexpr UINT_PTR kSubscribedPlaylistsId = 0x4E43000C;
-constexpr UINT_PTR kAccountId = 0x4E430005;
-constexpr UINT_PTR kSettingsId = 0x4E430006;
-constexpr UINT_PTR kAccountSettingsId = 0x4E430007;
-constexpr UINT_PTR kAlbumsId = 0x4E430008;
-constexpr UINT_PTR kOnlineSearchId = 0x4E430009;
-constexpr UINT_PTR kDailyId = 0x4E43000A;
-constexpr UINT_PTR kFmId = 0x4E43000B;
-constexpr UINT_PTR kNowPlayingId = 0x4E43000D;
-constexpr UINT_PTR kEmptyId = 0x4E43F000;
-constexpr UINT_PTR kEmptySubscribedId = 0x4E43F003;
-constexpr UINT_PTR kAlbumPlaceholderId = 0x4E43F002;
-constexpr UINT_PTR kPlaylistBase = 0x4E440000;
-constexpr UINT_PTR kPlaylistSpan = 0x00080000;
-constexpr UINT_PTR kAlbumBase = 0x4E500000;
-constexpr UINT_PTR kAlbumSpan = 0x00080000;
+using namespace tree_ids;
 constexpr UINT_PTR kRefreshTimerId = 0x4E43;
 constexpr UINT_PTR kCoverTimerId = 0x4E44;
 constexpr UINT_PTR kNowPlayingTimerId = 0x4E45;
 constexpr UINT_PTR kFmTimerId = 0x4E47;
+constexpr UINT_PTR kOverlayTimerId = 0x4E49;
+constexpr UINT_PTR kNpParentSubclassId = 0x4E64;
 constexpr UINT WM_NECLOUD_UI = WM_APP + 0x51;
 constexpr wchar_t kUiClass[] = L"NECloud.MediaLibrary.MessageWindow";
 constexpr wchar_t kViewClass[] = L"NECloud.MLView";
@@ -77,8 +62,10 @@ constexpr int kKindAlbumId = 6;
 constexpr int kKindPlaylistId = 7;
 constexpr int kBackButtonId = 8;
 constexpr int kLocateButtonId = 9;
+constexpr int kToastId = 10;
 constexpr UINT kLvmScroll = 0x1000 + 20;  // LVM_SCROLL
 constexpr UINT_PTR kFilterTimerId = 0x4E46;
+constexpr UINT_PTR kToastTimerId = 0x4E48;
 constexpr UINT kMenuLike = 1;
 // 「添加到歌单」子菜单的命令 ID 从这里开始，索引对应 g_add_menu_ids。
 constexpr UINT kMenuAddBase = 0x400;
@@ -87,6 +74,7 @@ constexpr int kOnlineSearchPageSize = 100;
 constexpr int kWinampPlayCommand = 40045;
 constexpr int kWinampPrevCommand = 40044;
 constexpr int kCoverSize = 32;
+constexpr int kToastHeight = 26;
 constexpr size_t kMaxCoversPerView = 80;
 constexpr size_t kMaxCoverJobs = 256;
 // radio/get 实测每批约 3 首：9 = 3 次调用刚好装满，10 会多打一次并丢弃 2 首。
@@ -401,6 +389,7 @@ struct ViewState {
   HWND kind_buttons[3] = {nullptr, nullptr, nullptr};
   HWND back_button = nullptr;
   HWND status = nullptr;
+  HWND toast = nullptr;
   HIMAGELIST covers = nullptr;
   UINT_PTR item = 0;
   std::vector<TrackEntry> tracks;
@@ -440,7 +429,10 @@ struct ViewState {
   std::set<long long> cover_requested;
   bool loaded = false;
   bool loading = false;
-  bool composited = false;
+  // UIA/MSAA 客户端枚举该列表时，comctl32 v5 会在 UI 线程构造成百上千个
+  // 无障碍对象（实测单次约 190 ms）。uia_opt_out 打开时对 WM_GETOBJECT
+  // 直接返回 0，客户端不会继续枚举子项。
+  bool uia_suppressed_logged = false;
   // 「正在播放」视图缓存：长度变化才重建，播放位置变化只挪选中行。
   int now_playing_pos = -1;
   int now_playing_row = -1;
@@ -450,6 +442,10 @@ struct ViewState {
 };
 
 std::map<UINT_PTR, ViewState*> g_views;
+
+// 原生「正在播放」节点：不改树，只把系统右侧视图用队列镜像盖住。
+HWND g_np_overlay = nullptr;
+HWND g_np_overlay_parent = nullptr;
 
 // 收藏状态：账号级集合，只在 UI 线程读写。worker 只负责请求与回传。
 std::set<long long> g_liked_ids;
@@ -915,6 +911,10 @@ void BeginFmSession();
 void StopFmSession(bool restore);
 void FmTick();
 void AppendFmStreams(const std::vector<StreamEntry>& streams);
+bool IsBuiltinNowPlayingId(UINT_PTR id);
+void ShowNowPlayingOverlay();
+void HideNowPlayingOverlay();
+void SyncOverlayToView(HWND current);
 
 std::wstring FormatDuration(int seconds) {
   if (seconds <= 0) return L"";
@@ -1090,6 +1090,11 @@ void LayoutChildren(ViewState* view, int width, int height) {
     edit_width = std::max(0, right - 4 - edit_x);
     MoveWindow(view->search, edit_x, 3, edit_width, 24, TRUE);
     top = 30;
+  } else if (view->locate_button) {
+    const int button_width = 58;
+    MoveWindow(view->locate_button, std::max(4, width - 4 - button_width), 3,
+               button_width, 24, TRUE);
+    top = 30;
   }
   int status_height = 0;
   if (view->status) {
@@ -1097,9 +1102,33 @@ void LayoutChildren(ViewState* view, int width, int height) {
     MoveWindow(view->status, 6, std::max(0, height - status_height),
                std::max(0, width - 12), status_height, TRUE);
   }
+  if (view->toast && IsWindowVisible(view->toast)) {
+    const int toast_width = std::max(160, std::min(360, width - 40));
+    const int toast_x = std::max(0, (width - toast_width) / 2);
+    const int toast_y =
+        std::max(0, height - status_height - kToastHeight - 8);
+    MoveWindow(view->toast, toast_x, toast_y, toast_width, kToastHeight, TRUE);
+  }
   MoveWindow(view->list, 0, top, width,
              std::max(0, height - top - status_height), TRUE);
   LayoutColumns(view, width);
+}
+
+// 视图内浮动提示：动作完成后在底部中间显示 1.8 秒。
+void ShowToast(ViewState* view, const std::wstring& text) {
+  if (!view || !view->toast || text.empty()) return;
+  SetWindowTextW(view->toast, text.c_str());
+  RECT client = {};
+  GetClientRect(view->hwnd, &client);
+  const int width = std::max(0, static_cast<int>(client.right));
+  const int height = std::max(0, static_cast<int>(client.bottom));
+  const int status_height = view->status ? 21 : 0;
+  const int toast_width = std::max(160, std::min(360, width - 40));
+  const int toast_x = std::max(0, (width - toast_width) / 2);
+  const int toast_y = std::max(0, height - status_height - kToastHeight - 8);
+  MoveWindow(view->toast, toast_x, toast_y, toast_width, kToastHeight, TRUE);
+  ShowWindow(view->toast, SW_SHOWNOACTIVATE);
+  SetTimer(view->hwnd, kToastTimerId, 1800, nullptr);
 }
 
 // Runs on the worker thread: decode + high-quality downscale once, so the UI
@@ -1378,23 +1407,21 @@ LRESULT CALLBACK ListViewHookImpl(HWND hwnd, UINT message, WPARAM wparam,
   }
   if (message == WM_GETOBJECT) {
     const LONG_PTR object_id = static_cast<LONG_PTR>(lparam);
-    if (!view->composited &&
-        (object_id == OBJID_CLIENT ||
-         object_id == UiaRootObjectIdValue)) {
-      // 检测到无障碍/UIA 客户端：经典 2.x 皮肤下它每秒轮询一次，
-      // 每次都会把列表重绘放大成宿主整窗重绘（实测单次 190~440ms）。
-      // 此时才切到 DWM 离屏合成；无客户端时保持原生快路径。
-      const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-      if (!(ex & WS_EX_COMPOSITED)) {
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_COMPOSITED);
-        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
-                         SWP_FRAMECHANGED);
-        view->composited = true;
-        Log("[ml] accessibility client detected, composited enabled");
+    const bool client_object =
+        (object_id == OBJID_CLIENT || object_id == UiaRootObjectIdValue);
+    // 这里的窗口是 LVS_OWNERDATA 列表，comctl32 的 MSAA 代理每次被 UIA 客户端
+    // 查询都会同步重建整屏行/列对象，UI 线程单次约 190 ms。经典 2.x 皮肤下
+    // 这个开销会被放大成整窗重绘。WS_EX_COMPOSITED 曾用来把它挡在离屏表面，
+    // 但在本宿主里会让列表完全不绘制（透明到桌面），因此改为直接不暴露
+    // MSAA 对象：客户端拿到 0 就停止枚举，列表保持原生绘制路径。
+    if (client_object && g_uia_opt_out) {
+      if (!view->uia_suppressed_logged) {
+        view->uia_suppressed_logged = true;
+        Log("[ml] uia object suppressed item=%llu",
+            static_cast<unsigned long long>(view->item));
       }
+      return 0;
     }
-    if (g_uia_opt_out) return 0;
   }
   return CallWindowProcW(view->list_proc, hwnd, message, wparam, lparam);
 }
@@ -1644,6 +1671,49 @@ RevealState RevealCurrentTrack(ViewState* view) {
   SetFocus(view->list);
   Log("[ml] locate id=%lld row=%d", id, row->second);
   return RevealState::Ok;
+}
+
+bool RevealNowPlayingRow(ViewState* view) {
+  if (!view || !view->list) return false;
+  int row = view->now_playing_pos;
+  if (row < 0) {
+    HWND winamp = g_plugin.hwndWinampParent;
+    if (!winamp) return false;
+    row = NpIpcInt(winamp, IPC_GETLISTPOS);
+  }
+  if (row < 0 || row >= static_cast<int>(view->visible_indices.size())) {
+    return false;
+  }
+  ListView_SetItemState(view->list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+  ListView_SetItemState(view->list, row, LVIS_SELECTED | LVIS_FOCUSED,
+                        LVIS_SELECTED | LVIS_FOCUSED);
+  ListView_EnsureVisible(view->list, row, FALSE);
+
+  RECT item = {};
+  RECT client = {};
+  if (ListView_GetItemRect(view->list, row, &item, LVIR_BOUNDS) &&
+      GetClientRect(view->list, &client)) {
+    int header_height = 0;
+    HWND header = reinterpret_cast<HWND>(
+        SendMessageW(view->list, 0x1000 + 31, 0, 0));  // LVM_GETHEADER
+    if (header) {
+      RECT header_rect = {};
+      if (GetWindowRect(header, &header_rect)) {
+        header_height = header_rect.bottom - header_rect.top;
+      }
+    }
+    const int item_height = item.bottom - item.top;
+    const int row_area_height =
+        std::max(0, static_cast<int>(client.bottom) - header_height);
+    const int target_top =
+        header_height + std::max(0, (row_area_height - item_height) / 2);
+    const int dy = item.top - target_top;
+    if (dy != 0) {
+      SendMessageW(view->list, kLvmScroll, 0, static_cast<LPARAM>(dy));
+    }
+  }
+  SetFocus(view->list);
+  return true;
 }
 
 void UpdateOnlineSearchStatus(ViewState* view) {
@@ -2038,6 +2108,7 @@ void BuildNowPlayingTracks(std::vector<TrackEntry>* out) {
 void SyncNowPlayingRow(ViewState* view, int pos, bool scroll) {
   if (!view || !view->list || pos < 0) return;
   if (pos >= static_cast<int>(view->visible_indices.size())) return;
+  const int old_row = view->now_playing_row;
   const int selected = ListView_GetNextItem(view->list, -1, LVNI_SELECTED);
   // 用户手动选了别的行时不抢回选区，只更新记录。
   if (selected < 0 || selected == view->now_playing_row) {
@@ -2047,6 +2118,29 @@ void SyncNowPlayingRow(ViewState* view, int pos, bool scroll) {
   }
   if (scroll) ListView_EnsureVisible(view->list, pos, FALSE);
   view->now_playing_row = pos;
+  if (old_row >= 0 && old_row != pos) {
+    ListView_RedrawItems(view->list, old_row, old_row);
+  }
+  ListView_RedrawItems(view->list, pos, pos);
+}
+
+void UpdateNowPlayingStatus(ViewState* view, int pos) {
+  if (!view || !view->status) return;
+  const int count = static_cast<int>(view->tracks.size());
+  wchar_t text[360] = {};
+  if (pos >= 0 && pos < count) {
+    const TrackEntry& track = view->tracks[static_cast<size_t>(pos)];
+    if (track.artist.empty()) {
+      swprintf_s(text, L"正在播放：%ls · 第 %d 首 / 共 %d 首",
+                 track.name.c_str(), pos + 1, count);
+    } else {
+      swprintf_s(text, L"正在播放：%ls - %ls · 第 %d 首 / 共 %d 首",
+                 track.artist.c_str(), track.name.c_str(), pos + 1, count);
+    }
+  } else {
+    swprintf_s(text, L"正在播放 · 共 %d 首", count);
+  }
+  SetWindowTextW(view->status, text);
 }
 
 void RefreshNowPlayingView(ViewState* view, bool force) {
@@ -2064,6 +2158,7 @@ void RefreshNowPlayingView(ViewState* view, bool force) {
     FillView(view);
     RequestVisibleCovers(view);
     SyncNowPlayingRow(view, pos, true);
+    UpdateNowPlayingStatus(view, pos);
     Log("[ml] now playing fill rows=%zu pos=%d",
         view->tracks.size(), pos);
     return;
@@ -2071,13 +2166,8 @@ void RefreshNowPlayingView(ViewState* view, bool force) {
   if (pos != view->now_playing_pos) {
     view->now_playing_pos = pos;
     SyncNowPlayingRow(view, pos, true);
-    if (view->status && pos >= 0) {
-      wchar_t text[160];
-      swprintf_s(text, L"正在播放 · 第 %d 首 / 共 %llu 首", pos + 1,
-                 static_cast<unsigned long long>(view->tracks.size()));
-      SetWindowTextW(view->status, text);
-    }
   }
+  UpdateNowPlayingStatus(view, pos);
 }
 
 std::wstring ReadSearchText(ViewState* view) {
@@ -2445,6 +2535,11 @@ LRESULT CALLBACK ViewWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
       }
       return 0;
     case WM_TIMER:
+      if (wparam == kToastTimerId) {
+        KillTimer(hwnd, kToastTimerId);
+        if (view && view->toast) ShowWindow(view->toast, SW_HIDE);
+        return 0;
+      }
       if (wparam == kFilterTimerId) {
         KillTimer(hwnd, kFilterTimerId);
         ApplyFilter(view);
@@ -2460,6 +2555,14 @@ LRESULT CALLBACK ViewWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
         }
       }
       return 0;
+    case WM_CTLCOLORSTATIC:
+      if (view && reinterpret_cast<HWND>(lparam) == view->toast) {
+        HDC dc = reinterpret_cast<HDC>(wparam);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, GetSysColor(COLOR_INFOTEXT));
+        return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_INFOBK));
+      }
+      break;
     case WM_COMMAND:
       if (view && !view->online_search && view->search &&
           LOWORD(wparam) == kSearchEditId &&
@@ -2476,6 +2579,12 @@ LRESULT CALLBACK ViewWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
       if (view && view->locate_button &&
           LOWORD(wparam) == kLocateButtonId &&
           HIWORD(wparam) == BN_CLICKED) {
+        if (view->item == kNowPlayingId) {
+          if (!RevealNowPlayingRow(view) && view->status) {
+            SetWindowTextW(view->status, L"当前没有正在播放的曲目");
+          }
+          return 0;
+        }
         switch (RevealCurrentTrack(view)) {
           case RevealState::Ok:
             // 成功时不覆盖「共 N 首」状态，滚动和选中本身就是反馈。
@@ -2557,7 +2666,10 @@ LRESULT CALLBACK ViewWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
                 text = L"";
                 break;
               case 1:
-                text = view->row_index[index].c_str();
+                text = (view->item == kNowPlayingId &&
+                        row == view->now_playing_row)
+                           ? L"▶"
+                           : view->row_index[index].c_str();
                 break;
               case 2:
                 text = track.name.c_str();
@@ -2602,6 +2714,7 @@ LRESULT CALLBACK ViewWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
         const bool entity_mode = view->online_search &&
                                  view->search_kind != SearchKind::Song &&
                                  !view->detail_open;
+        bool playing_marker = false;
         if (info->item.mask & LVIF_TEXT) {
           const std::wstring* text = nullptr;
           if (entity_mode && index < view->entities.size()) {
@@ -2623,7 +2736,12 @@ LRESULT CALLBACK ViewWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
             const TrackEntry& track = view->tracks[index];
             switch (info->item.iSubItem) {
               case 1:
-                text = &view->row_index[index];
+                if (view->item == kNowPlayingId &&
+                    row == view->now_playing_row) {
+                  playing_marker = true;
+                } else {
+                  text = &view->row_index[index];
+                }
                 break;
               case 2:
                 text = &track.name;
@@ -2641,7 +2759,9 @@ LRESULT CALLBACK ViewWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
                 break;
             }
           }
-          ansi_text = text ? WideToUtf8(*text) : std::string();
+          ansi_text = playing_marker
+                          ? std::string(">")
+                          : (text ? WideToUtf8(*text) : std::string());
           info->item.pszText = const_cast<char*>(ansi_text.c_str());
         }
         if ((info->item.mask & LVIF_IMAGE) && info->item.iSubItem == 0) {
@@ -2828,17 +2948,41 @@ ViewState* CreateView(UINT_PTR item, HWND parent) {
       }
     }
   }
-  if (item == kLikedId || online_search || item == kFmId) {
+  if (item == kNowPlayingId) {
+    // 「正在播放」：定位到原生队列里当前播放的那一行。
+    view->locate_button = CreateWindowExW(
+        0, L"BUTTON", L"定位",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 24, hwnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kLocateButtonId)),
+        g_instance, nullptr);
+    if (view->locate_button) {
+      SendMessageW(view->locate_button, WM_SETFONT,
+                   reinterpret_cast<WPARAM>(font), TRUE);
+    }
+  }
+  if (item == kLikedId || online_search || item == kFmId ||
+      item == kNowPlayingId) {
     view->status = CreateWindowExW(
         0, L"STATIC", online_search ? L"输入关键词后按回车" : L"共 0 首",
-        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX, 0, 0,
-        0, 21, hwnd,
+        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE | SS_NOPREFIX |
+            SS_ENDELLIPSIS,
+        0, 0, 0, 21, hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kStatusId)), g_instance,
         nullptr);
     if (view->status) {
       SendMessageW(view->status, WM_SETFONT, reinterpret_cast<WPARAM>(font),
                    TRUE);
     }
+  }
+  // 浮动提示：默认隐藏，动作完成时短暂显示。
+  view->toast = CreateWindowExW(
+      WS_EX_NOACTIVATE | WS_EX_CLIENTEDGE, L"STATIC", L"",
+      WS_CHILD | SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, 0, 0, 0,
+      kToastHeight, hwnd,
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kToastId)), g_instance,
+      nullptr);
+  if (view->toast) {
+    SendMessageW(view->toast, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
   }
   SetupColumns(view);
   SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(view));
@@ -2866,8 +3010,90 @@ void DestroyView(UINT_PTR item) {
   }
 }
 
+// 判断某个树节点是不是 gen_ml 自带的「正在播放」。
+bool IsBuiltinNowPlayingId(UINT_PTR id) {
+  if (!id || id == kNowPlayingId || !g_plugin.hwndLibraryParent) return false;
+  HANDLE handle = reinterpret_cast<HANDLE>(SendMessageW(
+      g_plugin.hwndLibraryParent, WM_ML_IPC, static_cast<WPARAM>(id),
+      ML_IPC_TREEITEM_GETHANDLE));
+  if (!handle) return false;
+  UINT_PTR read_id = 0;
+  std::wstring title;
+  if (!MlGetItemInfo(handle, &read_id, &title)) return false;
+  return read_id == id && IsBuiltinNowPlayingTitle(title);
+}
+
+LRESULT CALLBACK NpParentSubclass(HWND hwnd, UINT message, WPARAM wparam,
+                                  LPARAM lparam, UINT_PTR subclass_id,
+                                  DWORD_PTR ref_data) {
+  if (message == WM_SIZE && g_np_overlay && IsWindow(g_np_overlay) &&
+      GetParent(g_np_overlay) == hwnd && g_plugin.hwndLibraryParent) {
+    HWND current = reinterpret_cast<HWND>(SendMessageW(
+        g_plugin.hwndLibraryParent, WM_ML_IPC, 0, ML_IPC_GETCURRENTVIEW));
+    if (current && current != g_np_overlay && IsWindow(current)) {
+      SyncOverlayToView(current);
+    }
+  }
+  return DefSubclassProc(hwnd, message, wparam, lparam);
+}
+
+void HideNowPlayingOverlay() {
+  if (g_np_overlay && IsWindow(g_np_overlay)) {
+    ShowWindow(g_np_overlay, SW_HIDE);
+  }
+}
+
+// gen_ml 的视图是媒体库窗口的直接子窗口，按它的矩形摆放覆盖层。
+void SyncOverlayToView(HWND current) {
+  if (!g_np_overlay || !IsWindow(g_np_overlay) || !current) return;
+  HWND parent = GetParent(g_np_overlay);
+  if (!parent) return;
+  RECT rect = {};
+  if (!GetWindowRect(current, &rect)) return;
+  MapWindowPoints(HWND_DESKTOP, parent, reinterpret_cast<LPPOINT>(&rect), 2);
+  SetWindowPos(g_np_overlay, HWND_TOP, rect.left, rect.top,
+               rect.right - rect.left, rect.bottom - rect.top, SWP_SHOWWINDOW);
+}
+
+// 原生「正在播放」节点：gen_ml 会先建它自己的视图，我们随后用队列镜像盖上去。
+void ShowNowPlayingOverlay() {
+  if (!g_plugin.hwndLibraryParent) return;
+  HWND current = reinterpret_cast<HWND>(SendMessageW(
+      g_plugin.hwndLibraryParent, WM_ML_IPC, 0, ML_IPC_GETCURRENTVIEW));
+  if (!current || !IsWindow(current)) {
+    LogWarn("[ml] np overlay: current view unavailable");
+    return;
+  }
+  if (current == g_np_overlay) {
+    ShowWindow(g_np_overlay, SW_SHOWNA);
+    return;
+  }
+  HWND parent = GetParent(current);
+  if (!parent || !IsWindow(parent)) parent = current;
+  if (!g_np_overlay || !IsWindow(g_np_overlay) ||
+      g_np_overlay_parent != parent) {
+    if (g_np_overlay && IsWindow(g_np_overlay)) DestroyWindow(g_np_overlay);
+    g_np_overlay = nullptr;
+    g_np_overlay_parent = nullptr;
+    ViewState* view = CreateView(kNowPlayingId, parent);
+    if (!view) {
+      LogWarn("[ml] np overlay: create view failed");
+      return;
+    }
+    g_np_overlay = view->hwnd;
+    g_np_overlay_parent = parent;
+    SetWindowSubclass(parent, NpParentSubclass, kNpParentSubclassId, 0);
+  }
+  SyncOverlayToView(current);
+  if (ViewState* view = FindView(kNowPlayingId)) {
+    RefreshNowPlayingView(view, true);
+  }
+  Log("[ml] np overlay parent=%p view=%p", parent, g_np_overlay);
+}
+
 bool IsTrackNode(UINT_PTR id) {
-  return id == kLikedId || id == kRecentId || id == kDailyId ||
+  return id == kLikedId || id == kRecentId || id == kRecentWeekId ||
+         id == kDailyId ||
          IsPlaylistItem(id, nullptr) || IsAlbumItem(id, nullptr);
 }
 
@@ -2882,6 +3108,7 @@ std::wstring TracksQuery(UINT_PTR id) {
   if (id == kLikedId) return L"liked=1";
   if (id == kDailyId) return L"daily=1";
   if (id == kRecentId) return L"recent=1";
+  if (id == kRecentWeekId) return L"recent=1&week=1";
   long long playlist_id = 0;
   if (IsPlaylistItem(id, &playlist_id)) {
     return L"playlist=" + std::to_wstring(playlist_id);
@@ -3218,11 +3445,10 @@ void ApplyPlaylists(UiAction* action) {
           break;
         }
       }
-      if (view->status) {
-        std::wstring text = action->liked ? L"已收藏：" : L"已取消收藏：";
-        text += name.empty() ? std::to_wstring(action->track_id) : name;
-        SetWindowTextW(view->status, text.c_str());
-      }
+      std::wstring text = action->liked ? L"已收藏：" : L"已取消收藏：";
+      text += name.empty() ? std::to_wstring(action->track_id) : name;
+      if (view->status) SetWindowTextW(view->status, text.c_str());
+      ShowToast(view, text);
     }
     Log("[ml] like applied item=%llu id=%lld liked=%d",
         static_cast<unsigned long long>(action->item), action->track_id,
@@ -3231,12 +3457,13 @@ void ApplyPlaylists(UiAction* action) {
   }
   if (action->type == UiAction::Type::LikeFailed) {
     ViewState* view = FindView(action->item);
-    if (view && view->status) {
+    if (view) {
       const std::wstring reason =
           action->error == "not logged in" ? L"未登录"
                                            : Utf8ToWide(action->error);
       const std::wstring text = L"收藏失败：" + reason;
-      SetWindowTextW(view->status, text.c_str());
+      if (view->status) SetWindowTextW(view->status, text.c_str());
+      ShowToast(view, text);
     }
     Log("[ml] like failed item=%llu id=%lld liked=%d error=%s",
         static_cast<unsigned long long>(action->item), action->track_id,
@@ -3248,9 +3475,10 @@ void ApplyPlaylists(UiAction* action) {
     auto found = g_playlist_nodes.find(action->playlist_id);
     if (found != g_playlist_nodes.end()) list_name = found->second.name;
     ViewState* view = FindView(action->item);
-    if (view && view->status) {
-      const std::wstring text = L"已添加到「" + list_name + L"」";
-      SetWindowTextW(view->status, text.c_str());
+    const std::wstring added_text = L"已添加到「" + list_name + L"」";
+    if (view) {
+      if (view->status) SetWindowTextW(view->status, added_text.c_str());
+      ShowToast(view, added_text);
     }
     // 歌单曲目数变了：强制刷新歌单树和该歌单的曲目快照。
     EnqueueJob(L"playlists|force");
@@ -3266,12 +3494,13 @@ void ApplyPlaylists(UiAction* action) {
   }
   if (action->type == UiAction::Type::PlaylistAddFailed) {
     ViewState* view = FindView(action->item);
-    if (view && view->status) {
+    if (view) {
       const std::wstring reason =
           action->error == "not logged in" ? L"未登录"
                                            : Utf8ToWide(action->error);
       const std::wstring text = L"添加到歌单失败：" + reason;
-      SetWindowTextW(view->status, text.c_str());
+      if (view->status) SetWindowTextW(view->status, text.c_str());
+      ShowToast(view, text);
     }
     Log("[ml] playlist add failed pid=%lld sid=%lld error=%s",
         action->playlist_id, action->track_id, action->error.c_str());
@@ -4091,7 +4320,14 @@ void FmTick() {
 LRESULT CALLBACK WinampSubclassProc(HWND hwnd, UINT message, WPARAM wparam,
                                     LPARAM lparam, UINT_PTR subclass_id,
                                     DWORD_PTR ref_data) {
+  if (message == WM_COMMAND && LOWORD(wparam) == necloud_ml::kLyricMenuCommand) {
+    necloud_ml::ToggleLyricWindow();
+    return 0;
+  }
   try {
+    if (message == WM_WA_IPC && lparam == IPC_SKIN_CHANGED) {
+      necloud_ml::NotifySkinChanged();
+    }
     if (message == WM_WA_IPC && g_fm_state.active && g_fm_state.cached_fm) {
       if (lparam == IPC_SETPLAYLISTPOS) {
         g_fm_state.cached_pos = static_cast<int>(wparam);
@@ -5182,6 +5418,23 @@ LRESULT CALLBACK UiWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
         RefreshNowPlayingView(np, false);
       }
     }
+    if (ViewState* np = FindView(kNowPlayingId)) {
+      if (IsWindowVisible(np->hwnd)) {
+        RefreshNowPlayingView(np, false);
+        if (g_plugin.hwndLibraryParent) {
+          HWND current = reinterpret_cast<HWND>(SendMessageW(
+              g_plugin.hwndLibraryParent, WM_ML_IPC, 0, ML_IPC_GETCURRENTVIEW));
+          if (current && current != np->hwnd && IsWindow(current)) {
+            SyncOverlayToView(current);
+          }
+        }
+      }
+    }
+    return 0;
+  }
+  if (message == WM_TIMER && wparam == kOverlayTimerId) {
+    KillTimer(hwnd, kOverlayTimerId);
+    ShowNowPlayingOverlay();
     return 0;
   }
   if (message == WM_TIMER && wparam == kFmTimerId) {
@@ -5254,6 +5507,7 @@ int InitImpl() {
     g_gdiplus_token = 0;
   }
   CreateUiWindow();
+  necloud_ml::InitLyricWindow(g_plugin.hwndWinampParent, g_instance);
   RegisterPreferencesPage(g_instance, g_plugin.hwndWinampParent);
   if (g_ui_window) {
     auto settings = config::Current();
@@ -5277,7 +5531,8 @@ int InitImpl() {
   g_liked = AddItem(kRootId, kLikedId, L"我喜欢的音乐", false);
   g_daily = AddItem(kRootId, kDailyId, L"每日推荐", false);
   g_fm = AddItem(kRootId, kFmId, L"私人 FM", false);
-  g_recent = AddItem(kRootId, kRecentId, L"最近播放", false);
+  g_recent = AddItem(kRootId, kRecentId, L"最近播放", true);
+  AddItem(kRecentId, kRecentWeekId, L"最近一周", false);
   g_created_playlists =
       AddItem(kRootId, kCreatedPlaylistsId, L"我创建的歌单", true);
   g_subscribed_playlists =
@@ -5331,6 +5586,12 @@ void QuitImpl() {
       delete reinterpret_cast<UiAction*>(message.lParam);
     }
   }
+  if (g_np_overlay_parent && IsWindow(g_np_overlay_parent)) {
+    RemoveWindowSubclass(g_np_overlay_parent, NpParentSubclass,
+                         kNpParentSubclassId);
+  }
+  g_np_overlay_parent = nullptr;
+  g_np_overlay = nullptr;
   std::vector<UINT_PTR> view_items;
   for (const auto& entry : g_views) view_items.push_back(entry.first);
   for (UINT_PTR item : view_items) DestroyView(item);
@@ -5365,6 +5626,7 @@ void QuitImpl() {
   g_loading_albums.store(false);
   if (g_ui_window) {
     StopFmSession(true);
+    necloud_ml::ShutdownLyricWindow();
     if (g_winamp_subclassed && g_plugin.hwndWinampParent) {
       RemoveWindowSubclass(g_plugin.hwndWinampParent, WinampSubclassProc,
                            kWinampSubclassId);
@@ -5425,6 +5687,16 @@ INT_PTR MessageProcImpl(int type, INT_PTR param1, INT_PTR param2,
     int action = static_cast<int>(param2);
     Log("[ml] tree click id=%llu action=%d",
         static_cast<unsigned long long>(id), action);
+    // 原生「正在播放」：等 gen_ml 把自己的视图建出来，再用队列镜像盖上去；
+    // 点其它节点则把覆盖层收起来。
+    if (g_ui_window) {
+      const bool builtin_np = IsBuiltinNowPlayingId(id);
+      if (builtin_np && action == ML_ACTION_LCLICK) {
+        SetTimer(g_ui_window, kOverlayTimerId, 120, nullptr);
+      } else if (!builtin_np && id != kNowPlayingId) {
+        HideNowPlayingOverlay();
+      }
+    }
     if (action == ML_ACTION_LCLICK) g_selected_id = id;
     bool activate = action == ML_ACTION_DBLCLICK || action == ML_ACTION_ENTER;
     if (IsTrackNode(id) && (action == ML_ACTION_LCLICK || activate)) {
@@ -5514,6 +5786,10 @@ INT_PTR MessageProcImpl(int type, INT_PTR param1, INT_PTR param2,
     }
     if (id == kRecentId && activate) {
       RequestOpen(L"recent=1");
+      return 1;
+    }
+    if (id == kRecentWeekId && activate) {
+      RequestOpen(L"recent=1&week=1");
       return 1;
     }
     long long playlist_id = 0;

@@ -56,6 +56,10 @@ bool EnsureFile();
 bool SetValue(const wchar_t* section, const wchar_t* key,
               const std::wstring& value);
 
+// Reads a key from the UTF-8 ini, returning default_value when missing.
+std::wstring GetValue(const wchar_t* section, const wchar_t* key,
+                      const std::wstring& default_value);
+
 bool IsKnownQuality(const std::string& quality);
 
 // Broadcast when settings change, so the general-purpose plugin can refresh

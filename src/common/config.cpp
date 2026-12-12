@@ -33,8 +33,10 @@ constexpr char kDefaultIni[] =
     "refresh_seconds=300\r\n"
     "; 1 = log UI-thread stalls (diagnostics only).\r\n"
     "stall_probe=0\r\n"
-    "; 1 = disable UI Automation metadata on the tree view.\r\n"
-    "uia_opt_out=0\r\n"
+    "; 1 = do not expose the song list to UI Automation clients.\r\n"
+    "; Turning this off lets screen readers see the list, but comctl32 rebuilds\r\n"
+    "; every visible row/column object on each poll (~190 ms per poll).\r\n"
+    "uia_opt_out=1\r\n"
     "; Media library snapshot retention, 1..3650 days.\r\n"
     "snapshot_max_age_days=7\r\n"
     "\r\n"
@@ -544,6 +546,24 @@ bool SetValue(const wchar_t* section, const wchar_t* key,
   if (!WriteTextAtomic(path, output)) return false;
   Reload();
   return true;
+}
+
+std::wstring GetValue(const wchar_t* section, const wchar_t* key,
+                      const std::wstring& default_value) {
+  if (!section || !key || !*section || !*key) return default_value;
+  std::string raw;
+  if (!ReadFileUtf8(ResolveIniPath(), &raw)) return default_value;
+  std::vector<Entry> entries;
+  ParseEntries(ToUtf8Text(raw), &entries);
+  const std::string section_text = Trim(WideToUtf8(section));
+  const std::string key_text = Trim(WideToUtf8(key));
+  for (const Entry& entry : entries) {
+    if (IEquals(entry.section, section_text) &&
+        IEquals(entry.key, key_text)) {
+      return Utf8ToWide(entry.value);
+    }
+  }
+  return default_value;
 }
 
 }  // namespace config

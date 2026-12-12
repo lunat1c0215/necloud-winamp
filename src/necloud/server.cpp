@@ -528,6 +528,7 @@ void HttpServer::HandleClient(SOCKET client) {
     std::string playlist_id = QueryParam(target, "playlist");
     bool liked = QueryParam(target, "liked") == "1";
     bool recent = QueryParam(target, "recent") == "1";
+    bool recent_week = QueryParam(target, "week") == "1";
     bool daily = QueryParam(target, "daily") == "1";
     bool fm = QueryParam(target, "fm") == "1";
     bool fm_reset = QueryParam(target, "reset") == "1";
@@ -535,15 +536,16 @@ void HttpServer::HandleClient(SOCKET client) {
     if (fm_count <= 0) fm_count = 8;
     fm_count = std::max(1, std::min(fm_count, 50));
     std::string album_id = QueryParam(target, "album");
-    ServePlaylist(client, ids, playlist_id, liked, recent, daily, fm, fm_reset,
-                  fm_count, album_id, head_only);
+    ServePlaylist(client, ids, playlist_id, liked, recent, recent_week, daily,
+                  fm, fm_reset, fm_count, album_id, head_only);
   } else if (path == "/api/tracks") {
     std::string playlist_id = QueryParam(target, "playlist");
     bool liked = QueryParam(target, "liked") == "1";
     bool recent = QueryParam(target, "recent") == "1";
+    bool recent_week = QueryParam(target, "week") == "1";
     bool daily = QueryParam(target, "daily") == "1";
     std::string album_id = QueryParam(target, "album");
-    ServeTracks(client, playlist_id, liked, recent, daily, album_id,
+    ServeTracks(client, playlist_id, liked, recent, recent_week, daily, album_id,
                 QueryParam(target, "force") == "1", head_only);
   } else if (path == "/api/fm") {
     int count = std::atoi(QueryParam(target, "count").c_str());
@@ -589,6 +591,17 @@ void HttpServer::HandleClient(SOCKET client) {
     } else {
       SendSimple(client, 400, "Bad Request", "invalid song id",
                  "text/plain; charset=utf-8", head_only);
+    }
+  } else if (path == "/api/lyric") {
+    std::string id_text = QueryParam(target, "id");
+    char* end = nullptr;
+    long long song_id = std::strtoll(id_text.c_str(), &end, 10);
+    if (end && *end == '\0' && song_id > 0) {
+      ServeLyric(client, song_id, head_only);
+    } else {
+      SendSimple(client, 400, "Bad Request",
+                 "{\"ok\":false,\"error\":\"invalid song id\"}",
+                 "application/json; charset=utf-8", head_only);
     }
   } else if (path.rfind("/s/", 0) == 0 || path.rfind("/play/", 0) == 0) {
     size_t slash = path.rfind('/');
@@ -1222,10 +1235,59 @@ void HttpServer::ServeCover(SOCKET client, long long song_id,
   SendSimple(client, 200, "OK", cover.data, cover.mime, head_only);
 }
 
+void HttpServer::ServeLyric(SOCKET client, long long song_id, bool head_only) {
+  std::string lrc;
+  std::string tlyric;
+  std::string yrc;
+  std::string ytlyric;
+  std::string error;
+  bool nolyric = false;
+  const bool ok = client_->Lyric(song_id, &lrc, &tlyric, &yrc, &ytlyric,
+                                 &nolyric, &error);
+
+  cJSON* root = cJSON_CreateObject();
+  if (!root) {
+    SendSimple(client, 500, "Internal Server Error",
+               "{\"ok\":false,\"error\":\"json alloc failed\"}",
+               "application/json; charset=utf-8", head_only);
+    return;
+  }
+  cJSON_AddBoolToObject(root, "ok", ok);
+  cJSON_AddNumberToObject(root, "id", static_cast<double>(song_id));
+  if (ok) {
+    cJSON_AddStringToObject(root, "lrc", lrc.c_str());
+    cJSON_AddStringToObject(root, "tlyric", tlyric.c_str());
+    cJSON_AddStringToObject(root, "yrc", yrc.c_str());
+    cJSON_AddStringToObject(root, "ytlyric", ytlyric.c_str());
+    cJSON_AddBoolToObject(root, "nolyric", nolyric);
+  } else {
+    cJSON_AddStringToObject(root, "error", error.c_str());
+  }
+  char* text = cJSON_PrintUnformatted(root);
+  cJSON_Delete(root);
+  if (!text) {
+    SendSimple(client, 500, "Internal Server Error",
+               "{\"ok\":false,\"error\":\"json print failed\"}",
+               "application/json; charset=utf-8", head_only);
+    return;
+  }
+  std::string body = text;
+  cJSON_free(text);
+  if (!ok) {
+    LogWarn("[lyric] id=%lld failed: %s", song_id, error.c_str());
+  } else {
+    LogDebug("[lyric] id=%lld lrc=%zu tlyric=%zu yrc=%zu ytlyric=%zu nolyric=%d",
+             song_id, lrc.size(), tlyric.size(), yrc.size(), ytlyric.size(),
+             nolyric ? 1 : 0);
+  }
+  SendSimple(client, ok ? 200 : 502, ok ? "OK" : "Bad Gateway", body,
+             "application/json; charset=utf-8", head_only);
+}
+
 void HttpServer::ServePlaylist(SOCKET client, const std::string& ids,
                                const std::string& playlist_id, bool liked,
-                               bool recent, bool daily, bool fm, bool fm_reset,
-                               int fm_count,
+                               bool recent, bool recent_week, bool daily,
+                               bool fm, bool fm_reset, int fm_count,
                                const std::string& album_id, bool head_only) {
   std::vector<SongInfo> songs;
   std::string error;
@@ -1249,7 +1311,7 @@ void HttpServer::ServePlaylist(SOCKET client, const std::string& ids,
       return;
     }
   } else if (recent) {
-    if (!client_->RecentSongs(&songs, &error)) {
+    if (!client_->RecentSongs(&songs, &error, recent_week)) {
       SendSimple(client, 502, "Bad Gateway", error,
                  "text/plain; charset=utf-8", head_only);
       return;
@@ -1343,7 +1405,8 @@ void HttpServer::ServePlaylist(SOCKET client, const std::string& ids,
 }
 
 void HttpServer::ServeTracks(SOCKET client, const std::string& playlist_id,
-                             bool liked, bool recent, bool daily,
+                             bool liked, bool recent, bool recent_week,
+                             bool daily,
                              const std::string& album_id, bool force,
                              bool head_only) {
   std::vector<SongInfo> songs;
@@ -1368,7 +1431,7 @@ void HttpServer::ServeTracks(SOCKET client, const std::string& playlist_id,
       return;
     }
   } else if (recent) {
-    if (!client_->RecentSongs(&songs, &error)) {
+    if (!client_->RecentSongs(&songs, &error, recent_week)) {
       SendSimple(client, 502, "Bad Gateway", error,
                  "text/plain; charset=utf-8", head_only);
       return;

@@ -72,6 +72,10 @@ class NeteaseClient {
   bool ResolveUrlV1(long long song_id, const std::string& level,
                     ResolvedUrl* result, std::string* error) const;
   bool SongDetail(long long song_id, SongInfo* result, std::string* error) const;
+  // 歌词：原文 LRC/翻译 LRC + YRC 词级时间轴；nolyric 同时覆盖纯音乐与无版权歌词。
+  bool Lyric(long long song_id, std::string* lrc, std::string* tlyric,
+             std::string* yrc, std::string* ytlyric, bool* nolyric,
+             std::string* error) const;
   bool Account(AccountInfo* result, std::string* error) const;
   // 调试用：原样返回某个 weapi 端点的响应体，便于确认字段语义。
   bool RawWeApi(const std::string& path, const std::string& json,
@@ -85,7 +89,8 @@ class NeteaseClient {
   bool LikedTrackIds(std::vector<long long>* result, std::string* error) const;
   // 收藏 / 取消收藏单曲（红心）。
   bool SetSongLiked(long long song_id, bool liked, std::string* error) const;
-  bool RecentSongs(std::vector<SongInfo>* result, std::string* error) const;
+  bool RecentSongs(std::vector<SongInfo>* result, std::string* error,
+                   bool last_week = false) const;
   // 每日推荐（登录后可用），返回 data.dailySongs。
   bool DailySongs(std::vector<SongInfo>* result, std::string* error) const;
   // 私人 FM，返回 data[]；一次通常只有少量歌曲，由 server 负责凑批与去重。

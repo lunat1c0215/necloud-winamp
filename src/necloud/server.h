@@ -43,11 +43,12 @@ class HttpServer {
                      const std::string& level, bool head_only);
   void ServePlaylist(SOCKET client, const std::string& ids,
                      const std::string& playlist_id, bool liked, bool recent,
-                     bool daily, bool fm, bool fm_reset, int fm_count,
+                     bool recent_week, bool daily, bool fm, bool fm_reset,
+                     int fm_count,
                      const std::string& album_id, bool head_only);
   void ServeTracks(SOCKET client, const std::string& playlist_id, bool liked,
-                   bool recent, bool daily, const std::string& album_id,
-                   bool force, bool head_only);
+                   bool recent, bool recent_week, bool daily,
+                   const std::string& album_id, bool force, bool head_only);
   void ServeFm(SOCKET client, int count, bool reset, bool head_only);
   bool CollectFmSongs(int count, std::vector<SongInfo>* songs,
                       std::string* error);
@@ -57,6 +58,7 @@ class HttpServer {
   void ServeLike(SOCKET client, long long song_id, bool liked, bool head_only);
   void ServeCover(SOCKET client, long long song_id, const std::string& cover_url,
                   bool head_only);
+  void ServeLyric(SOCKET client, long long song_id, bool head_only);
   void ServeUserPlaylists(SOCKET client, bool force, bool head_only);
   void ServePlaylistAdd(SOCKET client, long long playlist_id,
                         long long song_id, bool head_only);

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -118,6 +119,8 @@ uint64_t Fnv1a64(const std::string& text) {
 
 int CacheTtlSeconds(const std::string& path) {
   if (path == "/weapi/user/playlist") return 300;
+  // 歌词基本不变，按 30 天缓存；翻译与原文一起缓存。
+  if (path.rfind("/weapi/song/lyric", 0) == 0) return 30 * 24 * 3600;
   if (path == "/weapi/v6/playlist/detail") return 300;
   if (path == "/weapi/v3/song/detail") return 3600;
   if (path == "/weapi/v1/play/record") return 60;
@@ -504,6 +507,102 @@ bool NeteaseClient::RawWeApi(const std::string& path, const std::string& json,
   return PostWeApi(path, json, body, error, /*allow_cache=*/false);
 }
 
+bool NeteaseClient::Lyric(long long song_id, std::string* lrc,
+                          std::string* tlyric, std::string* yrc,
+                          std::string* ytlyric, bool* nolyric,
+                          std::string* error) const {
+  if (lrc) lrc->clear();
+  if (tlyric) tlyric->clear();
+  if (yrc) yrc->clear();
+  if (ytlyric) ytlyric->clear();
+  if (nolyric) *nolyric = false;
+  if (song_id <= 0) {
+    if (error) *error = "invalid song id";
+    return false;
+  }
+
+  cJSON* root = cJSON_CreateObject();
+  if (!root) return false;
+  cJSON_AddNumberToObject(root, "id", static_cast<double>(song_id));
+  cJSON_AddNumberToObject(root, "lv", -1);
+  cJSON_AddNumberToObject(root, "kv", -1);
+  cJSON_AddNumberToObject(root, "tv", -1);
+  cJSON_AddNumberToObject(root, "yv", -1);
+  cJSON_AddNumberToObject(root, "ytv", -1);
+  cJSON_AddNumberToObject(root, "yrv", -1);
+  cJSON_AddStringToObject(root, "csrf_token", "");
+  char* json = cJSON_PrintUnformatted(root);
+  std::string body;
+  const bool ok =
+      json && PostWeApi(
+                  "/weapi/song/lyric?lv=-1&kv=-1&tv=-1&yv=-1&ytv=-1&yrv=-1",
+                  json, &body, error, /*allow_cache=*/true);
+  if (json) cJSON_free(json);
+  cJSON_Delete(root);
+  if (!ok) return false;
+
+  cJSON* parsed = cJSON_ParseWithLength(body.data(), body.size());
+  if (!parsed) {
+    if (error) *error = "invalid JSON from song/lyric";
+    return false;
+  }
+  const int code = static_cast<int>(JsonInt64(parsed, "code"));
+  if (code != 0 && code != 200) {
+    if (error) *error = "song/lyric code " + std::to_string(code);
+    cJSON_Delete(parsed);
+    return false;
+  }
+
+  std::string lrc_text;
+  std::string tlyric_text;
+  std::string yrc_text;
+  std::string ytlyric_text;
+  cJSON* lrc_object = cJSON_GetObjectItemCaseSensitive(parsed, "lrc");
+  cJSON* lrc_value =
+      lrc_object ? cJSON_GetObjectItemCaseSensitive(lrc_object, "lyric")
+                 : nullptr;
+  if (cJSON_IsString(lrc_value)) lrc_text = lrc_value->valuestring;
+
+  cJSON* tlyric_object = cJSON_GetObjectItemCaseSensitive(parsed, "tlyric");
+  cJSON* tlyric_value =
+      tlyric_object
+          ? cJSON_GetObjectItemCaseSensitive(tlyric_object, "lyric")
+          : nullptr;
+  if (cJSON_IsString(tlyric_value)) tlyric_text = tlyric_value->valuestring;
+
+  cJSON* yrc_object = cJSON_GetObjectItemCaseSensitive(parsed, "yrc");
+  cJSON* yrc_value =
+      yrc_object ? cJSON_GetObjectItemCaseSensitive(yrc_object, "yrc")
+                 : nullptr;
+  if (cJSON_IsString(yrc_value)) yrc_text = yrc_value->valuestring;
+
+  cJSON* ytlyric_object =
+      cJSON_GetObjectItemCaseSensitive(parsed, "ytlyric");
+  cJSON* ytlyric_value =
+      ytlyric_object
+          ? cJSON_GetObjectItemCaseSensitive(ytlyric_object, "lyric")
+          : nullptr;
+  if (cJSON_IsString(ytlyric_value)) {
+    ytlyric_text = ytlyric_value->valuestring;
+  }
+
+  bool no_lyric = lrc_text.empty();
+  cJSON* nolyric_value = cJSON_GetObjectItemCaseSensitive(parsed, "nolyric");
+  cJSON* uncollected_value =
+      cJSON_GetObjectItemCaseSensitive(parsed, "uncollected");
+  if (cJSON_IsTrue(nolyric_value) || cJSON_IsTrue(uncollected_value)) {
+    no_lyric = true;
+  }
+
+  if (lrc) *lrc = std::move(lrc_text);
+  if (tlyric) *tlyric = std::move(tlyric_text);
+  if (yrc) *yrc = std::move(yrc_text);
+  if (ytlyric) *ytlyric = std::move(ytlyric_text);
+  if (nolyric) *nolyric = no_lyric;
+  cJSON_Delete(parsed);
+  return true;
+}
+
 bool NeteaseClient::Account(AccountInfo* result, std::string* error) const {
   if (!result) return false;
   *result = AccountInfo();
@@ -807,7 +906,8 @@ bool NeteaseClient::LikedTrackIds(std::vector<long long>* result,
 }
 
 bool NeteaseClient::RecentSongs(std::vector<SongInfo>* result,
-                                std::string* error) const {
+                                std::string* error,
+                                bool last_week) const {
   if (!result) return false;
   result->clear();
   AccountInfo account;
@@ -877,13 +977,26 @@ bool NeteaseClient::RecentSongs(std::vector<SongInfo>* result,
                          [](const auto& a, const auto& b) {
                            return a.first > b.first;
                          });
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now()
+                                    .time_since_epoch())
+                                .count();
+        const long long week_ago_ms = now_ms - 7LL * 24 * 60 * 60 * 1000;
         for (auto& entry : recent) {
+          if (last_week && (entry.first < week_ago_ms || entry.first > now_ms)) {
+            continue;
+          }
           result->push_back(std::move(entry.second));
         }
         cJSON_Delete(parsed);
         if (!result->empty()) {
-          Log("[netease] recent source=play-record count=%zu",
-              result->size());
+          Log("[netease] recent source=play-record week=%d count=%zu",
+              last_week ? 1 : 0, result->size());
+          return true;
+        }
+        if (last_week) {
+          cJSON_Delete(parsed);
+          Log("[netease] recent source=play-record week=1 count=0");
           return true;
         }
       }
@@ -891,6 +1004,9 @@ bool NeteaseClient::RecentSongs(std::vector<SongInfo>* result,
     }
     result->clear();
   }
+
+  // 周视图必须使用带 playTime 的真实播放记录；周排行不能代表最近播放顺序。
+  if (last_week) return true;
 
   // 回退：近 7 天听歌排行（按播放次数，并非时间顺序）。
   cJSON* root = cJSON_CreateObject();

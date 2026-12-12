@@ -735,15 +735,28 @@ UI 线程停顿样本落在 `uiautomationcore.dll+0xA0E34`、`OLEACC.dll+0x100C0
 线程约 190 ms；经典皮肤的重绘路径把它放大成 400 ms 级卡顿。原生树控件同样
 中招，因此与虚拟列表逻辑无关（`ListViewHook` 从未记录到 >25 ms 的 paint）。
 
-**修复：按需启用 `WS_EX_COMPOSITED`**
+**修复：列表不向 UIA 暴露 MSAA 对象（`[ml] uia_opt_out=1`，默认开）**
 
-- 默认走原生快路径（无扩展样式）：无 UIA 客户端时 900×700 窗口
-  `WM_VSCROLL` p50 0.16 / p95 1.63 ms。
-- `ListViewHook` 收到 `WM_GETOBJECT`（`OBJID_CLIENT` 或 `UiaRootObjectId`）
-  时判定存在无障碍/UIA 客户端，动态加 `WS_EX_COMPOSITED`，让 DWM 离屏合成
-  列表子树，重绘不再扩散到宿主皮肤窗口。日志：`accessibility client detected,
-  composited enabled`（每视图一次）。
-- 不做成常开：常开在无客户端时会平白多出 5–7 ms/行（900×700 实测 6.65 ms）。
+- `ListViewHook` 收到 `WM_GETOBJECT`（`OBJID_CLIENT` 或 `UiaRootObjectId`）且
+  `uia_opt_out=1` 时直接返回 0：客户端拿不到对象就停止枚举，省掉 190 ms/次的
+  行列对象重建，列表保持原生绘制路径。日志：
+  `[ml] uia object suppressed item=...`（每视图一次）。
+- 代价：屏幕阅读器看不到列表行。需要无障碍时置 `uia_opt_out=0`，同时接受
+  UIA 客户端每秒枚举一次的停顿。
+
+**已废弃：`WS_EX_COMPOSITED` 方案（2026-11-09 实测不可用）**
+
+早期版本在检测到 UIA 客户端时动态加 `WS_EX_COMPOSITED`，想让 DWM 离屏合成
+列表子树。实测在本宿主里会让列表**完全停止绘制**：
+
+- `LVM_GETITEMCOUNT` = 1775、状态栏「共 1775 首」，但列表区域全透明，
+  能看到后面的其它窗口；`RedrawWindow` / `InvalidateRect` 均无效。
+- 宿主窗口本身是 `WS_EX_LAYERED`（媒体库外壳 `exstyle=0x80018`），合成后的
+  子窗口被重定向到离屏表面，不再参与宿主绘制。
+- 这台机器上的 UIA 客户端（`codex-computer-use`）在视图创建后约 20 ms 内就会
+  发 `WM_GETOBJECT`，所以每个视图都必然中招，而不是偶发。
+
+该分支已删除，日志里的 `accessibility client detected, composited enabled` 不再出现。
 
 **实测对照**
 
@@ -751,17 +764,17 @@ UI 线程停顿样本落在 `uiautomationcore.dll+0xA0E34`、`OLEACC.dll+0x100C0
 | --- | --- | --- | --- |
 | 无 UIA 客户端，默认路径（550×464） | 1.97 ms | 4.80 ms | 5.87 ms |
 | 无 UIA 客户端，默认路径（900×700） | 0.16 ms | 1.63 ms | 5.24 ms |
-| 有 UIA 轮询 + `WS_EX_COMPOSITED` | 3.9–5.0 ms | 8.5–9.3 ms | 438–875 ms |
-| 有 UIA 轮询 + 无合成 | 0.6 ms | 444–447 ms | 452–884 ms |
+| 有 UIA 轮询 + 无合成（旧） | 0.6 ms | 444–447 ms | 452–884 ms |
+| 有 UIA 轮询 + `uia_opt_out=1`（550×464，20 s / 1057 次采样） | 0.16 ms | 0.80 ms | 11.6 ms（>50 ms 0 次） |
 
 空闲 CPU（经典皮肤、媒体库打开、视图可见）：16.7% → 6.24%，与禁用两个插件
 DLL 的基线 6.2% 持平。停顿检测（15 s，25 ms 采样）：>50 ms 0 次，最大 5 ms。
 
 **配套代码**
 
-- `CreateView()`：列表只用 `WS_EX_CLIENTEDGE`，不加合成样式。
-- `ListViewHook()`：`WM_GETOBJECT` 时按需切换 `WS_EX_COMPOSITED` 并置
-  `view->composited`；`[ml] uia_opt_out=1` 时仍可直接返回 0（逃生开关，默认关）。
+- `CreateView()`：列表只用 `WS_EX_CLIENTEDGE`，任何情况下都不加合成样式。
+- `ListViewHook()`：`WM_GETOBJECT` 且 `[ml] uia_opt_out=1` 时返回 0，并置
+  `view->uia_suppressed_logged` 只记一次日志。
 - `StallWatchdog()`：`[ml] stall_probe=1` 时每 70 ms 探测 UI 线程，超时挂起取
   EIP，写 `%APPDATA%\Winamp\necloud-stall.log`（独立文件与写锁）。默认关。
 
@@ -784,8 +797,123 @@ DLL 的基线 6.2% 持平。停顿检测（15 s，25 ms 采样）：>50 ms 0 次
 
 #### 6.5 歌词窗
 
+**S0 结论（2026-11-12 实测：Winamp 5.666，Winamp Modern + AMPBOY / CORE / the_Cube_v2 三套 2.x 皮肤）**
+
+采用 SDK 官方嵌入窗口（`IPC_GET_EMBEDIF`，505），不自建顶层窗口，也不注入 `0x4BE520`。
+
+窗口链（实测）：
+
+```
+BaseWindow_RootWnd        Winamp 的窗口框架（皮肤标题栏、关窗按钮）
+ └ Winamp Gen            IPC_GET_EMBEDIF 返回的 g_frame
+     └ NECloud.LyricView  自绘子窗口（GDI 双缓冲）
+```
+
+- **菜单**：`flags = EMBED_FLAGS_NOWINDOWMENU`，自己往主菜单插一条常驻项（`0x4E57`）。
+  gen_ff 的自动项（实测 `43002`）只在窗口可见时出现，隐藏后就没有入口了，不能当唯一入口。
+- **吸附**：Winamp 框架自带。实测把窗口放到主窗口右侧 6 px，拖一下松手，
+  `gapX` 从 6 变 0、`gapY` 归 0。不需要 `WM_MOVING` 里调 `SnapAll`。
+- **换皮肤**：三套 `.wsz` 切换后子窗口与内容都存活，标题栏由 Winamp 重绘。
+  注意 `IPC_SETSKINW`(199) 要传进程内字符串，且两次切换之间至少间隔 4–6 s，
+  否则后一次会被静默丢弃。
+- **退出**：`[lyric] shutdown` 正常，事件日志无 APPCRASH。
+- **位置**：现代皮肤把 embed 窗口布局存在 `studio.xnf` 的
+  `<section name="NECloud 歌词">`。Winamp 每次显示时按自己的布局摆放，
+  外部 `SetWindowPos` 会被拒（返回 TRUE 但位置不变）。→ 位置交给 Winamp 管；
+  `necloud.ini [lyric]` 只作为创建时的建议值，不要试图强推。
+- **`IPC_EMBED_ISVALID`(533)** 在本 build 恒返回 0，不能作为判定依据；
+  以窗口链、菜单项是否存在为准。
+- 拖动落盘只在 `WM_EXITSIZEMOVE`。`WM_MOVE` 里写 ini 会在拖动时造成连续 IO。
+- 外部 `SetWindowPos` 会被 gen_ff 的 `WM_WINDOWPOSCHANGING` 否决（返回 TRUE 但位置不变）；
+  带 `SWP_NOSENDCHANGING` 可以绕过，仅用于测试时把窗口搬到指定显示器，不作为功能逻辑。
+
+**M1 实现（2026-11-12）**
+
+- 服务端：`GET /api/lyric?id=<songId>` →
+  `POST /weapi/song/lyric?lv=-1&kv=-1&tv=-1&yv=-1&ytv=-1&yrv=-1`，
+  返回 `{ok,id,lrc,tlyric,yrc,ytlyric,nolyric,error}`；`CacheTtlSeconds` 给该路径
+  30 天磁盘缓存。
+- 客户端：歌词窗内置一个取词线程（条件变量 + 单飞），按当前播放的
+  `http://127.0.0.1:<port>/s/<id>.mp3` 取 id，切歌即请求。
+- LRC 解析：支持 `[mm:ss.xx]` / `[mm:ss.xxx]`、一行多时间戳、`[offset:±ms]`；
+  元信息行（作词/作曲/编曲）照常按时间显示。
+- 翻译：按时间戳合并，允许 ±100 ms 偏差；只显示当前行的翻译。
+- 同步：100 ms 定时器读 `IPC_GETOUTPUTTIME`，二分找当前行，行号变化才重绘。
+- 绘制：`DT_CALCRECT` 先量文本高度再垂直居中；主行 20 px，翻译 13 px。
+  （`DrawTextW` 不带 `DT_CALCRECT` 时不会回写 rect，直接拿 `.bottom` 排下一行会把它推出屏幕。）
+- 无歌词：`nolyric=true` 显示“纯音乐，请欣赏”；解析为空显示“暂无歌词”。
+
+**M2 实现（2026-11-12）**
+
+- 三行布局：上一句 / 当前句 / 下一句，前后句 13 px 灰色单行缩略，当前句 20 px。
+- 滚动：换行后 260 ms 三次方缓出，把整块从下方 18 px 推到位；缓出由独立
+  16 ms 定时器驱动（约 60 fps），100 ms 同步定时器只负责检测行号变化。
+- 逐字：当前行按字符布局，未唱部分用暗色、已唱部分用主题高亮色，字内做
+  左到右擦除；进度用 100 ms 同步点 + 墙钟插值。布局按行号/字体/宽度缓存。
+- 服务端 `/weapi/song/lyric` 增加 `yv/ytv/yrv`，返回 `yrc/ytlyric`；有 YRC
+  时用词级时间，没有时按行长把时长分配到字符（空格权重更低）。
+- 双击跳转：`WM_LBUTTONDBLCLK` 按上一句/当前句/下一句的矩形取目标时间，
+  调 `IPC_JUMPTOTIME`。窗口类必须带 `CS_DBLCLKS`，否则只收到两次单击。
+  实测：双击下一句跳到 `[00:50.66]`。
+- 偏移校准：右键菜单「提前 0.2 秒 / 延后 0.2 秒 / 重置」，写入
+  `necloud.ini [lyric] offset_ms`（±5000 ms 夹紧）。偏移为正表示歌词提前。
+
+**M3 实现（2026-11-12）**
+
+- 皮肤配色：**与播放列表编辑器同一套**。
+  - 经典 `.wsz`：`pledit.txt` 的 `NormalBG / Normal / Current`，原值使用。
+  - 现代皮肤：`xml/system-colors.xml` 的
+    `wasabi.list.background / wasabi.list.text / wasabi.list.text.current`
+    （Winamp Modern 实测 `#1C3D7D / #FFFFFF / #BBD2FF`）。
+  - 都没有：`viscolor.txt` 首行当底色，再不行用内置深色。
+  - 不做对比度改写：皮肤写什么就用什么，保持和播放列表编辑器一致。
+  - 播放列表没有对应项的（上下文行、翻译、页脚）从同一组颜色派生：
+    `dim = blend(bg, text, 0.5)`，`translation = blend(text, bg, 0.25)`，
+    标题用正文色。
+  - 日志：`[lyric] theme source=... bg=... fg=... cur=...`
+- 皮肤切换：主窗口子类收 `WM_WA_IPC` + `IPC_SKIN_CHANGED`(3018) →
+  `NotifySkinChanged()` 重新读色并重绘。
+- Modern 配色切换：注册 Wasabi `SysCallback::SKINCB`，收到
+  `COLORTHEMECHANGED`(700) 立即重读，不做轮询。主题名来自
+  `api_colorthemes::getGammaSet()`，参数来自 `getGammaForGroup()`
+  （服务已合并 `General` 组）。变换按皮肤位图实际走的
+  `GammaFilter::filterBitmap` 同通道乘数，而不是 `filterColor` 的 R/B 互换版本。
+  实测 Rosemary：播放列表编辑器背景与歌词窗同为 `#8D8283`。
+- 字号：`[lyric] font_size`（14..32，默认 20），右键菜单「字号 + / -」每次 ±2；
+  正文 = font_size，翻译 = font_size-7（下限 11）。
+- 非当前行：上下文行使用 font_size-12（下限 9），与翻译（font_size-7）拉开层级；
+  上下文行距 12 px、翻译/块间距 8 px，均为原来的 2 倍。
+- 对齐：右键「左对齐」勾选切换，写 `[lyric] align_left`（默认 0=居中）。
+  标题固定左对齐；右下角时间显示已移除，歌词区域向下延伸到窗口底部。
+- 滚轮：一格滚动一个上下文行高（触控板小幅增量按余数累计）；停止 3 秒后
+  220 ms 缓出回到当前行，期间再次滚动会取消回位。
+- 滚动后双击：先清零手动偏移，再把目标行设为当前行并压住 300 ms 入场动画，
+  跳转后目标行立即居中。
+- 首选项：Winamp 首选项 → 插件 → NECloud → 歌词页，可设字体（枚举系统字体）、
+  字号、对齐与偏移；字体写入 `[lyric] font_face`，保存后立即重建字体并重绘。
+- 字体下拉为 owner-draw，每一项用该字体自身渲染名称；字体名通过
+  `config::SetValue/GetValue` 走 UTF-8，避免中文名被 profile API 写成乱码。
+- 背景动画：主题色三段纵向渐变 + 左右色调层 + 双层斜向色洗 + 固定光/影 +
+  细噪点/斑驳/斜纹；三组柔光缓慢移动，25 fps。设置写
+  `[lyric] bg_anim`（0=关，1=流光）与 `bg_intensity`（0..100）。
+- 经典皮肤（pledit/viscolor 路径）只画静态渐变，停掉 25 fps 定时器：
+  经典皮肤下主窗口是分层窗口，子窗口每帧重绘会触发整窗重组，实测空闲 CPU
+  96%；静态后回到约 0%。Modern 皮肤拖动（有 capture 或左键按下）时也暂停动画。
+- 动画定时器必须在 `WM_CREATE` 就启动，不能以 `IsWindowVisible(child)` 为启动
+  条件：启动时子窗口尚未可见，定时器没建出来，背景就只会在歌词换行时被顺带重绘
+  （表现为“跳一行变一次”）。隐藏时只在 `WM_TIMER` 里跳过重绘。
+- 位置记忆：可见性写 `[lyric] visible`，拖动结束（`WM_EXITSIZEMOVE`）写矩形；
+  实际摆放仍以 Winamp 的 `studio.xnf` 布局为准，两者冲突时以 Winamp 为准。
+
+**多行铺满（2026-11-12）**
+
+- 上下文行数不再固定 1 行：绘制时按客户区高度循环向上/向下铺，直到碰到
+  顶/底边界；行高 = `font_size + 2`，随字号变化。
+- 每画一行就记录 `{行号, 屏幕矩形}` 到命中表；双击时遍历命中表取行号，
+  空白处回退到当前行。实测双击 440×480 窗口 y=380 的行 → `seek 78870 ms`。
+
 - 颜色来源优先级：当前 `.wsz` 的 `pledit.txt` → `viscolor.txt` → 内置深色默认。
-- 位置：跟随主窗口 `GetWindowRect` + 客户区偏移；Winamp 最小化（`IsIconic`）时隐藏。
+- 位置由 Winamp 的 embed 布局管理（见上），不做“跟随主窗口偏移”。
 - 定时器精度 100 ms，绘制用双缓冲，避免闪烁。
 - 位置同步容差 300 ms；超出视为失步，重新对齐。
 
@@ -4270,6 +4398,26 @@ out/pagination-secondary-current-preview.png
 Winamp 自带的「正在播放」（ML item id=8001）恢复原位。
 `RefreshNowPlayingView` 等代码保留，改回 `true` 即可重新启用。
 
+#### 3.7 原生「正在播放」节点显示当前队列（2026-11-12）
+
+保留 gen_ml 原生「正在播放」树节点及其第一行位置。点击该节点后，
+等待 gen_ml 创建右侧系统视图，再在同一父窗口、同一视图矩形上显示插件的
+Winamp 原生队列镜像；点击其他节点时隐藏镜像。这样不改动系统树结构，
+也避开了本 build 的 `INSERTW` 插入顺序限制。
+
+- 队列数据仍从 Winamp 原生播放列表读取，行内交互复用现有正在播放视图。
+- 序号列给当前播放行显示 `▶`，独立于选中状态：用户点别的行后仍能看出哪首在播。
+- 底部状态栏显示 `正在播放：歌手 - 歌名 · 第 N 首 / 共 M 首`。
+- 右上角「定位」按队列位置选中并把当前行滚到中间；不依赖网易云 id，
+  本地曲目也能定位。实测 35 首队列、第 12 首：滚到顶部后点定位，
+  `LVM_GETTOPINDEX` 0 → 6，选中行保持 11。
+- 父视图尺寸变化时按当前系统视图矩形同步覆盖层位置和尺寸。
+- 退出时先移除父窗口 subclass，再由视图生命周期统一销毁覆盖层。
+- 已实测：点击第一行后右侧显示队列镜像，左侧树保持可见；切到「本地媒体」
+  后镜像隐藏且本地媒体表头恢复。
+- 待补实测：再次点击第一行的复用行为、播放切换后的选中行联动，以及完整退出/
+  重启后的资源清理。播放器在本次续做时已关闭，后续验证需在副屏恢复运行后完成。
+
 ### 4. 回归命令
 
 ```powershell
@@ -4612,3 +4760,72 @@ row        = 96
 边界：靠近顶部的行会 clamp 到 0，不会滚出空白。
 
 函数是通用的，后续给歌单详情 / 每日推荐 / 专辑详情加同样的入口只需几行。
+
+---
+
+# 维护基线：回归与发布检查
+
+## 媒体库树 ID 约束
+
+固定节点 ID 和节点父子关系集中在 `src/ml_necloud/tree_ids.h`。该头文件在
+构建时执行编译期断言，检查固定 ID 不重复、父节点存在，且固定 ID 不落入
+动态歌单/专辑 ID 区间。新增固定节点时，必须同时登记 ID 与父节点；禁止在
+`ml_necloud.cpp` 中另行定义树节点 ID。
+
+当前关键层级：
+
+```text
+网易云音乐
+├─ 最近播放
+│  └─ 最近一周
+├─ 我创建的歌单
+├─ 我收藏的歌单
+├─ 收藏的专辑
+└─ 账号与设置
+```
+
+## 每次发布的回归清单
+
+| 范围 | 操作 | 预期结果 | 验证方式 |
+|---|---|---|---|
+| 构建 | 构建 `gen_necloud.dll`、`ml_necloud.dll` | 两个脚本均输出 `BUILD_OK` | 自动 |
+| 媒体库树 | 展开「网易云音乐」「最近播放」「账号与设置」 | 最近一周仅在最近播放下；收藏歌单仍在根节点下 | 实机 |
+| 账号与同步 | 已登录后刷新歌单；切换账号再刷新 | 创建/收藏分组与当前账号一致，无旧账号残留 | 实机 |
+| 最近播放 | 打开「最近播放」和「最近一周」 | 全部最近记录与最近 7×24 小时记录分别显示，按播放时间倒序 | 实机；用带时间戳的接口响应辅助核对 |
+| 歌曲操作 | 播放、切歌、喜欢/取消喜欢、加入歌单 | 播放目标正确；操作反馈和服务端状态一致 | 实机 |
+| 播放缓存 | 开关本地缓存、触发缓存上限清理、预取下一首 | 缓存遵循配置上限；下一首预取不阻塞界面 | 自动接口检查 + 实机 |
+| 歌词窗 | 拖动调整大小、滚轮浏览、双击跳转；切换 Modern 配色 | 多行布局正确，跳转定位正确，背景跟随主题 | 实机 |
+| 皮肤响应 | 在 Classic 与 Modern 间切换并拖动窗口 | 操作期间无持续高 CPU 或明显输入卡顿 | 实机；必要时记录 stall 日志 |
+| 部署 | 复制 DLL 后启动 Winamp | 部署文件哈希等于构建文件，进程加载路径指向 `Winamp\\Plugins` | 自动 + 进程检查 |
+
+## 发布门槛
+
+1. `git diff --check` 无空白错误。
+2. 两个 DLL 构建成功；有改动的独立测试脚本也必须构建并运行。
+3. 完成上表中受本次改动影响的回归项；未执行项明确记录为未执行。
+4. 部署前备份同名 DLL；部署后核对 SHA-256 和 Winamp 加载路径。
+5. 保留上一个可启动版本，遇到启动失败或核心流程回归时先回滚，再定位原因。
+
+部署构建产物并在 Winamp 正在运行时自动正常退出、替换、核验及重启：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\deploy.ps1
+```
+
+仅替换文件、不重启（Winamp 未运行时也适用）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\deploy.ps1 -NoRestart
+```
+
+## 模块边界观察
+
+`src/ml_necloud/ml_necloud.cpp` 同时承载 Winamp 回调、媒体库树、视图、
+任务队列和播放联动，体量较大且状态交叉；不要仅按行数拆分。优先保持
+Winamp HWND 与媒体库回调留在插件入口，将可独立验证的数据定义或纯逻辑
+（例如节点 ID 注册表）单独提取，并为每次抽取保留构建与回归检查。
+
+`server.cpp` 负责本地 HTTP 路由，`netease.cpp` 负责网易云请求与数据解析；
+`common/config` 和缓存模块由两个 DLL 共用，修改时必须同时构建两份 DLL，
+并验证配置读取和缓存上限测试。尚未确认的边界问题记录为后续重构项，不以
+大规模重排代码替代针对性修复。

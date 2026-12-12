@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
+#include <map>
 #include <string>
 
 #include "../common/cache_store.h"
@@ -17,6 +18,7 @@
 #include "../necloud/util.h"
 #include "../sdk/wa_ipc.h"
 #include "../third_party/cjson/cJSON.h"
+#include "lyric_window.h"
 #include "settings_prefs.h"
 
 #pragma comment(lib, "comctl32.lib")
@@ -26,7 +28,7 @@ namespace necloud {
 namespace {
 
 constexpr wchar_t kSettingsClass[] = L"NECloud.SettingsWindow";
-constexpr int kTabPages = 4;
+constexpr int kTabPages = 5;
 
 enum ControlId : int {
   IDC_TAB = 200,
@@ -57,6 +59,15 @@ enum ControlId : int {
   IDC_URL_STATS = 4004,
   IDC_OPEN_LOG = 4005,
   IDC_OPEN_DIR = 4006,
+  IDC_LYRIC_FONT = 5001,
+  IDC_LYRIC_SIZE = 5002,
+  IDC_LYRIC_SIZE_SPIN = 5052,
+  IDC_LYRIC_ALIGN = 5003,
+  IDC_LYRIC_OFFSET = 5004,
+  IDC_LYRIC_OFFSET_SPIN = 5054,
+  IDC_LYRIC_BG_ANIM = 5005,
+  IDC_LYRIC_BG_INTENSITY = 5006,
+  IDC_LYRIC_BG_INTENSITY_SPIN = 5056,
 };
 
 const wchar_t* const kQualityNames[] = {L"standard", L"higher", L"exhigh",
@@ -90,6 +101,14 @@ struct SettingsState {
   HWND port_value = nullptr;
   HWND conn_value = nullptr;
   HWND url_stats = nullptr;
+  HWND lyric_font = nullptr;
+  HWND lyric_size = nullptr;
+  HWND lyric_align = nullptr;
+  HWND lyric_offset = nullptr;
+  HWND lyric_bg_anim = nullptr;
+  HWND lyric_bg_intensity = nullptr;
+  necloud_ml::LyricSettings lyric_original;
+  std::map<std::wstring, HFONT> font_preview;
   HWND status = nullptr;
   HFONT font = nullptr;
   config::Settings original;
@@ -364,7 +383,7 @@ void BuildPlaybackPage(SettingsState* s, HWND page) {
 void BuildInterfacePage(SettingsState* s, HWND page) {
   AddLabel(s, page, L"歌单刷新间隔（秒）", 4, 10, 150);
   s->refresh = AddSpin(s, page, IDC_REFRESH, IDC_REFRESH_SPIN, 165, 7, 5, 86400);
-  s->uia = MakeControl(s, page, L"BUTTON", L"关闭树视图 UI Automation",
+  s->uia = MakeControl(s, page, L"BUTTON", L"关闭歌曲列表 UI Automation",
                        WS_TABSTOP | BS_AUTOCHECKBOX, 0, 4, 46, 320, 22,
                        IDC_UIA_OPT_OUT);
   s->stall = MakeControl(s, page, L"BUTTON", L"记录 UI 线程停顿（诊断）",
@@ -373,6 +392,136 @@ void BuildInterfacePage(SettingsState* s, HWND page) {
   MakeControl(s, page, L"STATIC",
               L"刷新间隔保存后立即生效；UIA 与停顿采样在下次创建视图或重启后生效。",
               SS_LEFT, 0, 4, 112, s->client_width - 12, 50, -1);
+}
+
+int CALLBACK CollectFontFamily(const ENUMLOGFONTEXW* logfont,
+                               const NEWTEXTMETRICEXW*, DWORD, LPARAM lparam) {
+  if (!logfont) return 1;
+  const wchar_t* face = logfont->elfLogFont.lfFaceName;
+  if (!face[0] || face[0] == L'@') return 1;
+  HWND combo = reinterpret_cast<HWND>(lparam);
+  if (SendMessageW(combo, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
+                   reinterpret_cast<LPARAM>(face)) == CB_ERR) {
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(face));
+  }
+  return 1;
+}
+
+void FillFontFamilies(HWND combo) {
+  if (!combo) return;
+  HDC dc = GetDC(nullptr);
+  if (!dc) return;
+  LOGFONTW filter = {};
+  filter.lfCharSet = DEFAULT_CHARSET;
+  EnumFontFamiliesExW(dc, &filter,
+                      reinterpret_cast<FONTENUMPROCW>(CollectFontFamily),
+                      reinterpret_cast<LPARAM>(combo), 0);
+  ReleaseDC(nullptr, dc);
+}
+
+HFONT PreviewFont(SettingsState* s, const wchar_t* face) {
+  if (!s || !face || !*face) return nullptr;
+  auto found = s->font_preview.find(face);
+  if (found != s->font_preview.end()) return found->second;
+  HFONT font =
+      CreateFontW(-Px(15), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+  s->font_preview[face] = font;
+  return font;
+}
+
+void DrawFontItem(SettingsState* s, DRAWITEMSTRUCT* draw) {
+  if (!s || !draw) return;
+  int index = static_cast<int>(draw->itemID);
+  if (index < 0) {
+    index =
+        static_cast<int>(SendMessageW(draw->hwndItem, CB_GETCURSEL, 0, 0));
+  }
+  wchar_t text[LF_FACESIZE * 2] = {};
+  if (index >= 0) {
+    SendMessageW(draw->hwndItem, CB_GETLBTEXT, index,
+                 reinterpret_cast<LPARAM>(text));
+  }
+
+  const bool selected = (draw->itemState & ODS_SELECTED) != 0;
+  FillRect(draw->hDC, &draw->rcItem,
+           GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_WINDOW));
+  SetBkMode(draw->hDC, TRANSPARENT);
+  SetTextColor(draw->hDC,
+               GetSysColor(selected ? COLOR_HIGHLIGHTTEXT
+                                    : COLOR_WINDOWTEXT));
+
+  HFONT preview = PreviewFont(s, text);
+  HGDIOBJ old = SelectObject(draw->hDC, preview ? preview : s->font);
+  RECT rc = draw->rcItem;
+  rc.left += Px(6);
+  DrawTextW(draw->hDC, text, -1, &rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  SelectObject(draw->hDC, old);
+  if (draw->itemState & ODS_FOCUS) {
+    DrawFocusRect(draw->hDC, &draw->rcItem);
+  }
+}
+
+void BuildLyricPage(SettingsState* s, HWND page) {
+  AddLabel(s, page, L"字体", 4, 10, 150);
+  s->lyric_font = MakeControl(
+      s, page, L"COMBOBOX", L"",
+      WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_SORT |
+          CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
+      0, 70, 7, std::max(160, s->client_width - 80), 260, IDC_LYRIC_FONT);
+  FillFontFamilies(s->lyric_font);
+
+  AddLabel(s, page, L"字号（14–32）", 4, 42, 150);
+  s->lyric_size =
+      AddSpin(s, page, IDC_LYRIC_SIZE, IDC_LYRIC_SIZE_SPIN, 170, 39, 14, 32);
+
+  AddLabel(s, page, L"对齐", 4, 74, 150);
+  s->lyric_align = MakeControl(
+      s, page, L"COMBOBOX", L"",
+      WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, 170, 71, 120, 120,
+      IDC_LYRIC_ALIGN);
+  SendMessageW(s->lyric_align, CB_ADDSTRING, 0,
+               reinterpret_cast<LPARAM>(L"居中"));
+  SendMessageW(s->lyric_align, CB_ADDSTRING, 0,
+               reinterpret_cast<LPARAM>(L"左对齐"));
+
+  AddLabel(s, page, L"偏移（毫秒）", 4, 106, 150);
+  s->lyric_offset = MakeControl(
+      s, page, L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL,
+      WS_EX_CLIENTEDGE, 170, 103, 70, 22, IDC_LYRIC_OFFSET);
+  HWND offset_spin = MakeControl(
+      s, page, UPDOWN_CLASSW, L"",
+      UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_SETBUDDYINT | UDS_NOTHOUSANDS, 0,
+      170, 103, 16, 22, IDC_LYRIC_OFFSET_SPIN);
+  if (s->lyric_offset && offset_spin) {
+    SendMessageW(offset_spin, UDM_SETBUDDY,
+                 reinterpret_cast<WPARAM>(s->lyric_offset), 0);
+    SendMessageW(offset_spin, UDM_SETRANGE32,
+                 static_cast<WPARAM>(static_cast<INT_PTR>(-5000)),
+                 static_cast<LPARAM>(5000));
+  }
+
+  AddLabel(s, page, L"背景动画", 4, 138, 150);
+  s->lyric_bg_anim = MakeControl(
+      s, page, L"COMBOBOX", L"",
+      WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 0, 170, 135, 120, 120,
+      IDC_LYRIC_BG_ANIM);
+  SendMessageW(s->lyric_bg_anim, CB_ADDSTRING, 0,
+               reinterpret_cast<LPARAM>(L"关闭"));
+  SendMessageW(s->lyric_bg_anim, CB_ADDSTRING, 0,
+               reinterpret_cast<LPARAM>(L"流光"));
+
+  AddLabel(s, page, L"强度（0–100）", 4, 170, 150);
+  s->lyric_bg_intensity = AddSpin(s, page, IDC_LYRIC_BG_INTENSITY,
+                                  IDC_LYRIC_BG_INTENSITY_SPIN, 170, 167, 0,
+                                  100);
+
+  MakeControl(
+      s, page, L"STATIC",
+      L"偏移正值表示歌词提前；字体、字号、对齐与背景动画保存后立即生效。",
+      SS_LEFT, 0, 4, 202, s->client_width - 12, 50, -1);
 }
 
 void BuildDiagnosticsPage(SettingsState* s, HWND page) {
@@ -423,6 +572,26 @@ void FillValues(SettingsState* s) {
   SendMessageW(s->stall, BM_SETCHECK,
                value.stall_probe ? BST_CHECKED : BST_UNCHECKED, 0);
 
+  s->lyric_original = necloud_ml::GetLyricSettings();
+  int font_index = static_cast<int>(SendMessageW(
+      s->lyric_font, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
+      reinterpret_cast<LPARAM>(s->lyric_original.font_face.c_str())));
+  if (font_index == CB_ERR) {
+    font_index = static_cast<int>(SendMessageW(
+        s->lyric_font, CB_ADDSTRING, 0,
+        reinterpret_cast<LPARAM>(s->lyric_original.font_face.c_str())));
+  }
+  if (font_index >= 0) {
+    SendMessageW(s->lyric_font, CB_SETCURSEL, font_index, 0);
+  }
+  SetTextInt(s->lyric_size, s->lyric_original.font_size);
+  SendMessageW(s->lyric_align, CB_SETCURSEL,
+               s->lyric_original.align_left ? 1 : 0, 0);
+  SetTextInt(s->lyric_offset, s->lyric_original.offset_ms);
+  SendMessageW(s->lyric_bg_anim, CB_SETCURSEL,
+               s->lyric_original.bg_anim ? 1 : 0, 0);
+  SetTextInt(s->lyric_bg_intensity, s->lyric_original.bg_intensity);
+
   wchar_t text[160];
   std::swprintf(text, _countof(text), L"%d（重启生效）", value.port);
   SetWindowTextW(s->port_value, text);
@@ -472,7 +641,8 @@ void BuildUi(SettingsState* s) {
 
   s->tab = MakeControl(s, root, WC_TABCONTROLW, L"", WS_TABSTOP | TCS_FOCUSNEVER,
                        0, 12, 12, tab_width, 300, IDC_TAB);
-  const wchar_t* titles[kTabPages] = {L"缓存", L"播放", L"界面", L"诊断"};
+  const wchar_t* titles[kTabPages] = {L"缓存", L"播放", L"界面", L"歌词",
+                                      L"诊断"};
   for (int i = 0; i < kTabPages; ++i) {
     TCITEMW item = {};
     item.mask = TCIF_TEXT;
@@ -492,7 +662,8 @@ void BuildUi(SettingsState* s) {
   BuildCachePage(s, s->pages[0]);
   BuildPlaybackPage(s, s->pages[1]);
   BuildInterfacePage(s, s->pages[2]);
-  BuildDiagnosticsPage(s, s->pages[3]);
+  BuildLyricPage(s, s->pages[3]);
+  BuildDiagnosticsPage(s, s->pages[4]);
 
   s->status = MakeControl(s, root, L"STATIC", L"", SS_LEFT, 0, 16, 336,
                           std::max(120, width - 196), 20, IDC_STATUS);
@@ -559,6 +730,28 @@ bool SaveSettings(SettingsState* s) {
   int level_index = static_cast<int>(SendMessageW(s->log_level, CB_GETCURSEL, 0, 0));
   if (level_index >= 0 && level_index <= 3) next.log_level = level_index;
 
+  necloud_ml::LyricSettings lyric = s->lyric_original;
+  wchar_t face[LF_FACESIZE] = {};
+  const int font_index =
+      static_cast<int>(SendMessageW(s->lyric_font, CB_GETCURSEL, 0, 0));
+  if (font_index >= 0) {
+    SendMessageW(s->lyric_font, CB_GETLBTEXT, font_index,
+                 reinterpret_cast<LPARAM>(face));
+  }
+  if (face[0]) lyric.font_face = face;
+  lyric.font_size = ClampInt(ReadInt(s->lyric_size, lyric.font_size), 14, 32);
+  lyric.align_left =
+      SendMessageW(s->lyric_align, CB_GETCURSEL, 0, 0) == 1;
+  lyric.offset_ms =
+      ClampInt(ReadInt(s->lyric_offset, lyric.offset_ms), -5000, 5000);
+  lyric.bg_anim =
+      SendMessageW(s->lyric_bg_anim, CB_GETCURSEL, 0, 0) == 1 ? 1 : 0;
+  lyric.bg_intensity = ClampInt(
+      ReadInt(s->lyric_bg_intensity, lyric.bg_intensity), 0, 100);
+  SetTextInt(s->lyric_size, lyric.font_size);
+  SetTextInt(s->lyric_offset, lyric.offset_ms);
+  SetTextInt(s->lyric_bg_intensity, lyric.bg_intensity);
+
   SetTextInt(s->cache_mb, next.cache_max_mb);
   SetTextInt(s->cache_days, next.cache_max_age_days);
   SetTextInt(s->cover_mb, next.cover_max_mb);
@@ -614,6 +807,12 @@ bool SaveSettings(SettingsState* s) {
   SetLogLevel(static_cast<LogLevel>(next.log_level));
   BroadcastConfigChanged();
   PruneIfShrunk(before, next);
+  const bool lyric_ok = necloud_ml::ApplyLyricSettings(lyric);
+  s->lyric_original = lyric;
+  if (!lyric_ok) {
+    SetStatus(s, L"歌词设置已应用，但写入 necloud.ini 失败。");
+    return false;
+  }
   s->saved = true;
   return true;
 }
@@ -729,6 +928,10 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wparam,
     }
     case WM_MEASUREITEM: {
       auto* measure = reinterpret_cast<MEASUREITEMSTRUCT*>(lparam);
+      if (s && measure && measure->CtlID == IDC_LYRIC_FONT) {
+        measure->itemHeight = Px(24);
+        return TRUE;
+      }
       if (s && measure && measure->CtlID == IDC_QUALITY) {
         measure->itemHeight = Px(18);
         return TRUE;
@@ -737,7 +940,12 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wparam,
     }
     case WM_DRAWITEM: {
       auto* draw = reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
-      if (!s || !draw || draw->CtlID != IDC_QUALITY) break;
+      if (!s || !draw) break;
+      if (draw->CtlID == IDC_LYRIC_FONT) {
+        DrawFontItem(s, draw);
+        return TRUE;
+      }
+      if (draw->CtlID != IDC_QUALITY) break;
       const int index = static_cast<int>(draw->itemID);
       wchar_t text[160] = {};
       if (draw->itemID != static_cast<UINT>(-1)) {
@@ -780,6 +988,12 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wparam,
       if (s && s->font) {
         DeleteObject(s->font);
         s->font = nullptr;
+      }
+      if (s) {
+        for (auto& item : s->font_preview) {
+          if (item.second) DeleteObject(item.second);
+        }
+        s->font_preview.clear();
       }
       return 0;
     case WM_NCDESTROY:
