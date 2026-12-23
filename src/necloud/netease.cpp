@@ -1,4 +1,5 @@
 #include "netease.h"
+#include "account_state.h"
 #include "util.h"
 
 #include <windows.h>
@@ -98,6 +99,10 @@ void FillSong(cJSON* song, SongInfo* result) {
       result->cover_url = JsonString(album, "blurPicUrl");
     }
   }
+  result->track_number = static_cast<int>(JsonInt64(song, "no"));
+  const auto released = static_cast<time_t>(JsonInt64(song, "publishTime") / 1000);
+  std::tm date{};
+  if (released > 0 && gmtime_s(&date, &released) == 0) result->year = date.tm_year + 1900;
   long long duration_ms = JsonInt64(song, "dt");
   if (!duration_ms) duration_ms = JsonInt64(song, "duration");
   result->duration_seconds =
@@ -617,7 +622,13 @@ bool NeteaseClient::Account(AccountInfo* result, std::string* error) const {
     return false;
   }
   cJSON* profile = cJSON_GetObjectItemCaseSensitive(parsed, "profile");
-  if (cJSON_IsObject(profile)) {
+  const auto state = ClassifyAccount(parsed);
+  if (state == AccountState::Unknown) {
+    cJSON_Delete(parsed);
+    if (error) *error = "unexpected response from account/get";
+    return false;
+  }
+  if (state == AccountState::SignedIn) {
     result->logged_in = true;
     result->nickname = JsonString(profile, "nickname");
     result->user_id = JsonInt64(profile, "userId");

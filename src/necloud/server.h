@@ -95,6 +95,7 @@ class HttpServer {
   // 预取单飞：同一个 id 不会被两个请求同时下载。
   std::mutex prefetch_mutex_;
   std::set<long long> prefetch_running_;
+  long long caps_user_id_ = -1;
   bool caps_valid_ = false;
   unsigned long long caps_expires_ = 0;
   bool caps_logged_in_ = false;

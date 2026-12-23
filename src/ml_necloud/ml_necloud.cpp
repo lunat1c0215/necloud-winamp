@@ -30,7 +30,9 @@
 #include "album_art_provider.h"
 #include "lyric_window.h"
 #include "settings_dialog.h"
+#include "login_ui.h"
 #include "tree_ids.h"
+#include "downloads.h"
 #include "../common/config.h"
 #include "../necloud/http_client.h"
 #include "../necloud/login_dialog.h"
@@ -458,7 +460,19 @@ std::mutex g_thumb_mutex;
 std::map<long long, std::vector<uint8_t>> g_thumb_cache;
 constexpr size_t kMaxThumbCache = 2048;
 
+constexpr UINT_PTR kAccountTimer = 0x4E50;
+unsigned g_session_epoch = 0;
+long long g_caps_song = 0;
+bool g_caps_requested = false;
+bool g_caps_pending = false;
+ULONGLONG g_next_auth_probe = 0;
+
 struct UiAction {
+  unsigned epoch = 0;
+  login_ui::QualityCaps caps;
+  bool expired = false;
+  bool signed_in = false;
+  std::wstring account_title;
   enum class Type {
     PlaylistsReady,
     PlaylistsFailed,
@@ -474,7 +488,9 @@ struct UiAction {
     LikeReady,
     LikeFailed,
     PlaylistAddReady,
-    PlaylistAddFailed
+    PlaylistAddFailed,
+    AccountChecked,
+    CapsReady
   };
   Type type = Type::PlaylistsFailed;
   UINT_PTR item = 0;
@@ -565,7 +581,8 @@ bool SetItemTitle(HANDLE handle, const std::wstring& title) {
                                 reinterpret_cast<WPARAM>(&info),
                                 ML_IPC_TREEITEM_SETINFOW);
   Log("[ml] set title handle=%p result=%lld title=%s", handle,
-      static_cast<long long>(result), WideToUtf8(title).c_str());
+      static_cast<long long>(result),
+      handle == g_account ? "[account]" : WideToUtf8(title).c_str());
   return result != 0;
 }
 
@@ -1362,6 +1379,14 @@ LRESULT CALLBACK ListViewHookImpl(HWND hwnd, UINT message, WPARAM wparam,
                             reinterpret_cast<UINT_PTR>(add_menu),
                             L"添加到歌单");
               }
+              if (HMENU submenu = CreatePopupMenu()) {
+                AppendMenuW(submenu, MF_STRING, 110, L"默认音质");
+                for (int i = 1; i <= 5; ++i)
+                  AppendMenuW(submenu, MF_STRING, 110 + i, downloads::labels[i]);
+                AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(submenu), L"下载所选歌曲");
+              }
+              AppendMenuW(menu, MF_STRING, 116, L"下载当前列表（默认音质）");
+              AppendMenuW(menu, MF_STRING, 117, L"打开下载目录");
               HWND root = GetAncestor(hwnd, GA_ROOT);
               if (root) SetForegroundWindow(root);
               const int cmd = TrackPopupMenu(
@@ -1369,7 +1394,28 @@ LRESULT CALLBACK ListViewHookImpl(HWND hwnd, UINT message, WPARAM wparam,
                   nullptr);
               DestroyMenu(menu);
               if (root) PostMessageW(root, WM_NULL, 0, 0);
-              if (cmd == kMenuLike) {
+              if (cmd == 117) {
+                downloads::Folder();
+              } else if (cmd >= 110 && cmd <= 116) {
+                std::vector<downloads::Track> batch;
+                for (int r = 0; r < static_cast<int>(view->visible_indices.size()); ++r) {
+                  if (cmd != 116 && !(ListView_GetItemState(hwnd, r, LVIS_SELECTED) & LVIS_SELECTED)) continue;
+                  auto idx = TrackIndexAtRow(view, r);
+                  if (idx >= view->tracks.size()) continue;
+                  const auto& t = view->tracks[idx];
+                  if (t.id > 0) batch.push_back({t.id,t.name,t.artist,t.album,t.cover_url});
+                }
+                if (batch.size() > 1 && MessageBoxW(hwnd,
+                    (L"将 " + std::to_wstring(batch.size()) + L" 首歌曲加入下载队列？").c_str(),
+                    L"批量下载", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return 0;
+                int count = downloads::Add(batch, cmd == 116 ? 0 : cmd - 110);
+                ShowToast(view, count < 0 ? L"请检查下载设置" : !count ? L"没有新任务，请查看下载管理" :
+                    L"已加入 " + std::to_wstring(count) + L" 首" +
+                    (login_ui::status.blocked ? L"，等待登录" : L""));
+              } else if (login_ui::status.blocked &&
+                  (cmd == kMenuLike || cmd >= static_cast<int>(kMenuAddBase))) {
+                ShowToast(view, login_ui::status.title);
+              } else if (cmd == kMenuLike) {
                 EnqueueJob(L"like|" + std::to_wstring(view->item) + L"|" +
                            std::to_wstring(track.id) + L"|" +
                            (liked ? L"0" : L"1"));
@@ -2000,6 +2046,8 @@ void PlayTrackAt(ViewState* view, int index) {
         view->tracks[view->visible_indices[i]];
     urls[i] = L"http://127.0.0.1:" + std::to_wstring(port) + L"/s/" +
               std::to_wstring(track.id) + L".mp3";
+    auto local = downloads::Local(track.id);
+    if (!local.empty()) urls[i] = std::move(local);
     // 空标题会让 Winamp 退回显示 URL；这里必须给一个可读标题。
     titles[i] = track.name.empty()
                     ? L"歌曲 " + std::to_wstring(track.id)
@@ -4670,6 +4718,31 @@ void StoreSearchCache(const std::wstring& key, const UiAction& action) {
   entry.last_used = ++g_search_cache_tick;
 }
 
+void CheckAccount(UiAction* result) {
+  std::string body, error;
+  if (!WaitForServer() || !HttpGet(L"/status", &body, &error)) return;
+  auto* root = cJSON_ParseWithLength(body.data(), body.size());
+  if (!root) return;
+  auto field = [root](const char* key) {
+    return cJSON_GetObjectItemCaseSensitive(root, key);
+  };
+  if (cJSON_IsTrue(field("accountQuery")) && cJSON_IsBool(field("loggedIn"))) {
+    result->signed_in = cJSON_IsTrue(field("loggedIn"));
+    result->expired = cJSON_IsTrue(field("expired"));
+    result->ok = true;
+    if (result->signed_in) {
+      const auto* name = field("nickname");
+      result->account_title = L"已登录";
+      if (cJSON_IsString(name) && name->valuestring && *name->valuestring)
+        result->account_title += L"：" + Utf8ToWide(name->valuestring);
+      const auto* vip = field("vip");
+      if (cJSON_IsNumber(vip) && vip->valueint > 0)
+        result->account_title += L" [VIP]";
+    }
+  }
+  cJSON_Delete(root);
+}
+
 void WorkerMainImpl() {
   for (;;) {
     std::wstring job;
@@ -4692,6 +4765,21 @@ void WorkerMainImpl() {
       Log("[ml] search cache cleared");
     }
 
+    if (job.rfind(L"account|", 0) == 0 || job.rfind(L"caps|", 0) == 0) {
+      auto* result = new UiAction();
+      const bool account = job.front() == L'a';
+      result->epoch = wcstoul(job.c_str() + (account ? 8 : 5), nullptr, 10);
+      result->type = account ? UiAction::Type::AccountChecked : UiAction::Type::CapsReady;
+      try {
+        if (account) CheckAccount(result);
+        else result->caps = login_ui::FetchCaps(_wtoi64(job.c_str() + job.rfind(L'|') + 1));
+      } catch (...) {
+        result->ok = false;
+        LogError("[ml] account worker failed");
+      }
+      PostUi(result);
+      continue;
+    }
     if (job.rfind(L"liked_ids|", 0) == 0) {
       auto* action = new UiAction();
       action->type = UiAction::Type::LikedIdsFailed;
@@ -5325,6 +5413,53 @@ bool IsAlbumItem(UINT_PTR id, long long* album_id) {
 
 void ResetRefreshTimer();
 
+void ApplyAccount(const UiAction& result) {
+  if (result.epoch != g_session_epoch) return;
+  auto& state = login_ui::status;
+  if (result.type == UiAction::Type::CapsReady) {
+    g_caps_pending = false;
+    if (!state.blocked) state.caps = result.caps;
+    ++state.revision;
+    return;
+  }
+  state.pending = false;
+  ++state.revision;
+  state.verified = result.ok;
+  if (result.ok) downloads::Session(result.signed_in);
+  if (!result.ok) {
+    state.title = L"登录状态暂不可用，稍后重试";
+  } else {
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    wchar_t time[32]{};
+    swprintf_s(time, L"%04u-%02u-%02u %02u:%02u:%02u", now.wYear, now.wMonth,
+               now.wDay, now.wHour, now.wMinute, now.wSecond);
+    state.checked = time;
+    const bool recovered = state.blocked && result.signed_in;
+    const bool notify = result.expired && !state.expired;
+    state.blocked = !result.signed_in;
+    state.signed_in = result.signed_in;
+    if (state.blocked) state.caps = {};
+    state.expired = result.expired;
+    state.title = result.signed_in ? result.account_title :
+        (result.expired ? L"登录已过期，点击重新登录" : L"点击登录网易云音乐");
+    if (notify) {
+      auto view = g_views.find(g_selected_id);
+      if (view != g_views.end()) ShowToast(view->second, state.title);
+    }
+    if (recovered) {
+      RequestPlaylists(true);
+      RequestAlbums(true);
+      RequestLikedIds(true);
+      if (IsTrackNode(g_selected_id)) RequestTracks(g_selected_id, true);
+    }
+    if (result.signed_in && g_caps_requested) login_ui::RequestCaps(g_caps_song);
+  }
+  SetItemTitle(g_account, state.title);
+  g_next_auth_probe = GetTickCount64() + 15000;
+  SetTimer(g_ui_window, kAccountTimer, result.ok ? 1800000 : 60000, nullptr);
+}
+
 void OpenSettingsFromUi() {
   if (ShowSettingsDialog(g_plugin.hwndLibraryParent)) {
     ResetRefreshTimer();
@@ -5334,6 +5469,10 @@ void OpenSettingsFromUi() {
 
 LRESULT CALLBACK UiWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
                                LPARAM lparam) {
+  if (message == WM_APP + 0x75) {
+    login_ui::Check();
+    return 0;
+  }
   if (message == OpenSettingsMessage()) {
     Log("[ml] open settings requested");
     OpenSettingsFromUi();
@@ -5343,7 +5482,17 @@ LRESULT CALLBACK UiWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
     const auto ui_start = std::chrono::steady_clock::now();
     auto* action = reinterpret_cast<UiAction*>(lparam);
     const int action_type = static_cast<int>(action->type);
-    ApplyPlaylists(action);
+    if (action->type == UiAction::Type::AccountChecked ||
+        action->type == UiAction::Type::CapsReady) {
+      ApplyAccount(*action);
+    } else {
+      if ((action->error == "not logged in" ||
+           action->type == UiAction::Type::PlaylistsFailed ||
+           action->type == UiAction::Type::AlbumsFailed) &&
+          GetTickCount64() >= g_next_auth_probe)
+        login_ui::Check();
+      ApplyPlaylists(action);
+    }
     delete action;
     const double elapsed = MsSince(ui_start);
     if (elapsed >= 8.0) {
@@ -5351,7 +5500,20 @@ LRESULT CALLBACK UiWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
     }
     return 0;
   }
+  if ((message == WM_TIMER && wparam == kAccountTimer) ||
+      (message == WM_POWERBROADCAST && wparam == PBT_APMRESUMEAUTOMATIC)) {
+    login_ui::Check();
+    return TRUE;
+  }
   if (message == SessionChangedMessage()) {
+    downloads::Session(false);
+    ++g_session_epoch;
+    g_caps_pending = false;
+    const auto revision = login_ui::status.revision;
+    login_ui::status = {};
+    login_ui::status.revision = revision + 1;
+    SetItemTitle(g_account, login_ui::status.title);
+    login_ui::Check();
     StopFmSession(true);
     Log("[ml] session changed, refreshing playlists");
     g_clear_search_cache.store(true);
@@ -5409,6 +5571,7 @@ LRESULT CALLBACK UiWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
     return 0;
   }
   if (message == WM_TIMER && wparam == kNowPlayingTimerId) {
+    downloads::Tick();
     PrefetchCurrentCover();
     LogTrackChange();
     MaybePrefetchNextTrack();
@@ -5538,17 +5701,24 @@ int InitImpl() {
   g_subscribed_playlists =
       AddItem(kRootId, kSubscribedPlaylistsId, L"我收藏的歌单", true);
   g_albums = AddItem(kRootId, kAlbumsId, L"收藏的专辑", true);
+  AddItem(kRootId, kDownloadsId, L"下载管理", true);
+  AddItem(kDownloadsId, kRunningId, L"正在下载", false);
+  AddItem(kDownloadsId, kFinishedId, L"已下载", false);
+  AddItem(kDownloadsId, kFailedId, L"下载失败", false);
   g_account_settings =
       AddItem(kRootId, kAccountSettingsId, L"账号与设置", true);
-  g_account = AddItem(kAccountSettingsId, kAccountId, L"登录 / 切换账号",
+  g_account = AddItem(kAccountSettingsId, kAccountId, L"正在检查登录状态…",
                       false);
   AddItem(kAccountSettingsId, kSettingsId, L"设置", false);
   if (!g_root) return 1;
 
+  downloads::Start(g_instance, g_plugin.hwndLibraryParent);
   g_stop.store(false);
   g_worker = std::thread(WorkerMain);
   g_pf_stop.store(false);
   g_pf_thread = std::thread(PrefetchMain);
+  login_ui::status = {};
+  login_ui::Check();
   RequestPlaylists(false);
   RequestAlbums(false);
   return 0;
@@ -5574,6 +5744,7 @@ void QuitImpl() {
   g_pf_stop.store(true);
   g_pf_cv.notify_all();
   if (g_pf_thread.joinable()) g_pf_thread.join();
+  downloads::Stop();
   g_stop.store(true);
   g_jobs_cv.notify_all();
   if (g_worker.joinable()) g_worker.join();
@@ -5634,6 +5805,7 @@ void QuitImpl() {
       Log("[fm] winamp subclass removed");
     }
     KillTimer(g_ui_window, kRefreshTimerId);
+    KillTimer(g_ui_window, kAccountTimer);
     KillTimer(g_ui_window, kFmTimerId);
     DestroyWindow(g_ui_window);
     g_ui_window = nullptr;
@@ -5656,6 +5828,8 @@ INT_PTR MessageProcImpl(int type, INT_PTR param1, INT_PTR param2,
   if (type == ML_MSG_TREE_ONCREATEVIEW) {
     const auto view_start = std::chrono::steady_clock::now();
     UINT_PTR id = static_cast<UINT_PTR>(param1);
+    if (id >= kDownloadsId && id <= kFailedId)
+      return reinterpret_cast<INT_PTR>(downloads::View(reinterpret_cast<HWND>(param2), int(id - kDownloadsId)));
     if (!HasNativeView(id)) return 0;
     ViewState* view = FindView(id);
     const int existed = view ? 1 : 0;
@@ -5840,4 +6014,20 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     DisableThreadLibraryCalls(instance);
   }
   return TRUE;
+}
+
+void login_ui::Check() {
+  if (!g_ui_window || status.pending || g_stop.load()) return;
+  status.pending = true;
+  ++status.revision;
+  EnqueueJob(L"account|" + std::to_wstring(g_session_epoch));
+}
+
+void login_ui::RequestCaps(long long song) {
+  g_caps_song = song;
+  g_caps_requested = true;
+  if (g_caps_pending || status.pending || status.blocked || g_stop.load()) return;
+  g_caps_pending = true;
+  EnqueueJob(L"caps|" + std::to_wstring(g_session_epoch) + L"|" +
+             std::to_wstring(song));
 }

@@ -1,4 +1,8 @@
 #include "settings_dialog.h"
+#include "login_ui.h"
+#include "downloads.h"
+#include <shlobj.h>
+#include <filesystem>
 
 #include <windows.h>
 #include <commctrl.h>
@@ -28,7 +32,8 @@ namespace necloud {
 namespace {
 
 constexpr wchar_t kSettingsClass[] = L"NECloud.SettingsWindow";
-constexpr int kTabPages = 5;
+constexpr int kTabPages = 6;
+constexpr const wchar_t* downloadKeys[] = {L"artist",L"album",L"tags",L"cover",L"lyrics",L"prefer",L"library"};
 
 enum ControlId : int {
   IDC_TAB = 200,
@@ -82,6 +87,8 @@ struct SettingsState {
   HWND hwnd = nullptr;
   HWND tab = nullptr;
   HWND pages[kTabPages] = {};
+  HWND directory = nullptr, dlQuality = nullptr, dlNaming = nullptr, dlCount = nullptr;
+  HWND dlOptions[7]{};
   HWND cache_mb = nullptr;
   HWND cache_days = nullptr;
   HWND cover_mb = nullptr;
@@ -89,6 +96,10 @@ struct SettingsState {
   HWND usage = nullptr;
   HWND quality = nullptr;
   HWND vip_line = nullptr;
+  HWND account_line = nullptr;
+  HWND checked_line = nullptr;
+  HWND check_button = nullptr;
+  unsigned login_revision = ~0u;
   bool quality_enabled[5] = {true, true, true, true, true};
   int quality_last = 0;
   std::wstring vip_text;
@@ -268,16 +279,6 @@ void BuildCachePage(SettingsState* s, HWND page) {
 }
 
 // 账号能用到哪一档：hires 需要 SVIP，只有实测解析出 hires 才放行。
-struct QualityCaps {
-  bool ok = false;
-  bool logged_in = false;
-  bool vip = false;
-  bool music_package = false;
-  bool hires = false;
-  std::wstring vip_expire;
-  std::wstring hires_played;
-};
-
 int LocalServerPort() {
   const int port = config::Current()->port;
   return port > 0 && port <= 65535 ? port : 8787;
@@ -292,16 +293,20 @@ long long NeteaseSongIdFromPath(const wchar_t* path) {
   return end != hit + 3 && id > 0 ? id : 0;
 }
 
-QualityCaps FetchQualityCaps() {
-  QualityCaps caps;
-  std::wstring path = L"/api/quality/capabilities";
+long long CurrentSong() {
   HWND winamp = FindWindowW(L"Winamp v1.x", nullptr);
   if (winamp) {
     auto* file = reinterpret_cast<const wchar_t*>(
         SendMessageW(winamp, WM_WA_IPC, 0, IPC_GET_PLAYING_FILENAME));
-    const long long id = NeteaseSongIdFromPath(file);
-    if (id > 0) path += L"?ids=" + std::to_wstring(id);
+    return NeteaseSongIdFromPath(file);
   }
+  return 0;
+}
+
+login_ui::QualityCaps FetchQualityCaps(long long id) {
+  login_ui::QualityCaps caps;
+  std::wstring path = L"/api/quality/capabilities";
+  if (id > 0) path += L"?ids=" + std::to_wstring(id);
   const std::wstring url =
       L"http://127.0.0.1:" + std::to_wstring(LocalServerPort()) + path;
   HttpResponse response;
@@ -335,15 +340,28 @@ QualityCaps FetchQualityCaps() {
   return caps;
 }
 
-void BuildPlaybackPage(SettingsState* s, HWND page) {
-  const QualityCaps caps = FetchQualityCaps();
+constexpr int kCheckLogin = 7841;
+constexpr UINT_PTR kLoginDisplayTimer = 7842;
+
+void UpdateAccount(SettingsState* s) {
+  const auto& state = login_ui::status;
+  if (s->login_revision == state.revision) return;
+  s->login_revision = state.revision;
+  SetWindowTextW(s->account_line, state.pending ? L"正在检查登录状态…" : state.title.c_str());
+  SetWindowTextW(s->checked_line, (L"上次成功检查：" + state.checked).c_str());
+  EnableWindow(s->check_button, !state.pending);
+  auto caps = state.caps;
+  if (state.blocked) {
+    caps = {};
+    caps.ok = true;
+  }
   s->quality_enabled[0] = true;
-  s->quality_enabled[1] = caps.logged_in;
+  s->quality_enabled[1] = state.signed_in;
   s->quality_enabled[2] = caps.vip || caps.music_package;
   s->quality_enabled[3] = caps.vip || caps.music_package;
   s->quality_enabled[4] = caps.hires;
 
-  if (!caps.ok) {
+  if (!caps.ok || (state.signed_in && !caps.logged_in)) {
     s->vip_text = L"会员状态：读取失败（设置页仍可修改，播放时按实际权限降级）";
   } else if (!caps.logged_in) {
     s->vip_text = L"会员状态：未登录，仅标准/较高音质可用";
@@ -358,6 +376,13 @@ void BuildPlaybackPage(SettingsState* s, HWND page) {
                               : L"；Hi-Res 需要 SVIP，已置灰";
   }
 
+  if (!state.verified)
+    s->vip_text = L"会员状态：暂未确认";
+  SetWindowTextW(s->vip_line, s->vip_text.c_str());
+  InvalidateRect(s->quality, nullptr, TRUE);
+}
+
+void BuildPlaybackPage(SettingsState* s, HWND page) {
   AddLabel(s, page, L"默认音质", 4, 10, 150);
   s->quality = MakeControl(
       s, page, L"COMBOBOX", L"",
@@ -377,7 +402,15 @@ void BuildPlaybackPage(SettingsState* s, HWND page) {
   MakeControl(s, page, L"STATIC",
               L"未登录时强制 standard。改音质后下一首生效；直链缓存只影响重新解析。",
               SS_LEFT, 0, 4, 120, s->client_width - 12, 50, -1);
-  if (s->vip_line) SetWindowTextW(s->vip_line, s->vip_text.c_str());
+  s->account_line = MakeControl(s, page, L"STATIC", L"", SS_NOPREFIX | SS_ENDELLIPSIS,
+      0, 4, 176, s->client_width - 110, 21, -1);
+  s->checked_line = MakeControl(s, page, L"STATIC", L"", SS_LEFT,
+      0, 4, 202, s->client_width - 12, 22, -1);
+  s->check_button = MakeControl(s, page, L"BUTTON", L"立即检查", WS_TABSTOP,
+      0, s->client_width - 100, 172, 90, 26, kCheckLogin);
+  UpdateAccount(s);
+  SetTimer(s->hwnd, kLoginDisplayTimer, 500, nullptr);
+  login_ui::RequestCaps(CurrentSong());
 }
 
 void BuildInterfacePage(SettingsState* s, HWND page) {
@@ -524,6 +557,39 @@ void BuildLyricPage(SettingsState* s, HWND page) {
       SS_LEFT, 0, 4, 202, s->client_width - 12, 50, -1);
 }
 
+void BuildDownloadPage(SettingsState* s, HWND page) {
+  auto o = downloads::Settings();
+  int w = s->client_width;
+  AddLabel(s,page,L"下载目录",4,6,100);
+  s->directory = MakeControl(s,page,L"EDIT",o.directory.c_str(),WS_TABSTOP | ES_AUTOHSCROLL,
+      WS_EX_CLIENTEDGE,4,28,w-82,24,7900);
+  MakeControl(s,page,L"BUTTON",L"浏览…",WS_TABSTOP,0,w-74,27,68,26,7901);
+  auto combo = [&](int x,int y,int width,int id) {
+    return MakeControl(s,page,L"COMBOBOX",L"",CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL,
+                       0,x,y,width,180,id);
+  };
+  AddLabel(s,page,L"默认音质",4,65,80);
+  s->dlQuality = combo(86,61,112,7902);
+  for (auto name:downloads::labels) SendMessageW(s->dlQuality,CB_ADDSTRING,0,(LPARAM)name);
+  SendMessageW(s->dlQuality,CB_SETCURSEL,o.quality,0);
+  AddLabel(s,page,L"并发",210,65,44);
+  s->dlCount = combo(254,61,56,7903);
+  for (auto n:{L"1",L"2",L"3"}) SendMessageW(s->dlCount,CB_ADDSTRING,0,(LPARAM)n);
+  SendMessageW(s->dlCount,CB_SETCURSEL,o.parallel-1,0);
+  AddLabel(s,page,L"文件命名",4,96,80);
+  s->dlNaming = combo(86,92,224,7904);
+  for (auto n:{L"歌手 - 歌名",L"歌名 - 歌手",L"歌名"}) SendMessageW(s->dlNaming,CB_ADDSTRING,0,(LPARAM)n);
+  SendMessageW(s->dlNaming,CB_SETCURSEL,o.naming,0);
+  const wchar_t* names[]={L"创建歌手目录",L"创建专辑目录",L"写入歌曲信息",L"嵌入封面",
+                          L"下载 LRC 歌词",L"优先播放本地文件",L"自动加入本地媒体库"};
+  bool values[]={o.artist,o.album,o.tags,o.cover,o.lyrics,o.prefer,o.library};
+  for (int i=0;i<7;i++) {
+    s->dlOptions[i]=MakeControl(s,page,L"BUTTON",names[i],WS_TABSTOP | BS_AUTOCHECKBOX,
+        0,4+i%2*(w/2),126+i/2*31,w/2-6,25,7910+i);
+    SendMessageW(s->dlOptions[i],BM_SETCHECK,values[i],0);
+  }
+}
+
 void BuildDiagnosticsPage(SettingsState* s, HWND page) {
   AddLabel(s, page, L"日志级别", 4, 10, 150);
   s->log_level = MakeControl(s, page, L"COMBOBOX", L"",
@@ -642,7 +708,7 @@ void BuildUi(SettingsState* s) {
   s->tab = MakeControl(s, root, WC_TABCONTROLW, L"", WS_TABSTOP | TCS_FOCUSNEVER,
                        0, 12, 12, tab_width, 300, IDC_TAB);
   const wchar_t* titles[kTabPages] = {L"缓存", L"播放", L"界面", L"歌词",
-                                      L"诊断"};
+                                      L"诊断", L"下载"};
   for (int i = 0; i < kTabPages; ++i) {
     TCITEMW item = {};
     item.mask = TCIF_TEXT;
@@ -664,6 +730,7 @@ void BuildUi(SettingsState* s) {
   BuildInterfacePage(s, s->pages[2]);
   BuildLyricPage(s, s->pages[3]);
   BuildDiagnosticsPage(s, s->pages[4]);
+  BuildDownloadPage(s, s->pages[5]);
 
   s->status = MakeControl(s, root, L"STATIC", L"", SS_LEFT, 0, 16, 336,
                           std::max(120, width - 196), 20, IDC_STATUS);
@@ -772,6 +839,21 @@ bool SaveSettings(SettingsState* s) {
   };
 
   bool ok = true;
+  wchar_t path[1024]{};
+  GetWindowTextW(s->directory,path,_countof(path));
+  if (!std::filesystem::path(path).is_absolute() || wcspbrk(path,L"\r\n\"<>|?*")) {
+    SetStatus(s,L"请填写有效的下载目录绝对路径。");
+    return false;
+  }
+  auto saveDownload = [&](const wchar_t* key,const std::wstring& value) {
+    ok = push(L"downloads",key,value,config::GetValue(L"downloads",key,L"")!=value) && ok;
+  };
+  saveDownload(L"path",path);
+  saveDownload(L"quality",downloads::levels[ClampInt(int(SendMessageW(s->dlQuality,CB_GETCURSEL,0,0)),0,5)]);
+  saveDownload(L"parallel",std::to_wstring(1+SendMessageW(s->dlCount,CB_GETCURSEL,0,0)));
+  saveDownload(L"naming",std::to_wstring(SendMessageW(s->dlNaming,CB_GETCURSEL,0,0)));
+  for (int i=0;i<7;i++)
+    saveDownload(downloadKeys[i],SendMessageW(s->dlOptions[i],BM_GETCHECK,0,0)==BST_CHECKED?L"1":L"0");
   ok = push(L"cache", L"max_mb", std::to_wstring(next.cache_max_mb),
             next.cache_max_mb != before.cache_max_mb) && ok;
   ok = push(L"cache", L"max_age_days", std::to_wstring(next.cache_max_age_days),
@@ -804,6 +886,7 @@ bool SaveSettings(SettingsState* s) {
   }
 
   config::Reload();
+  downloads::Reload();
   SetLogLevel(static_cast<LogLevel>(next.log_level));
   BroadcastConfigChanged();
   PruneIfShrunk(before, next);
@@ -875,8 +958,29 @@ LRESULT CALLBACK SettingsProc(HWND hwnd, UINT message, WPARAM wparam,
       BuildUi(s);
       return 0;
     }
+    case WM_TIMER:
+      if (s && wparam == kLoginDisplayTimer) {
+        UpdateAccount(s);
+        return 0;
+      }
+      break;
     case WM_COMMAND: {
       if (!s) break;
+      if (LOWORD(wparam)==7901) {
+        BROWSEINFOW bi{}; bi.hwndOwner=hwnd; bi.lpszTitle=L"选择下载目录";
+        bi.ulFlags=BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+        if (auto pidl=SHBrowseForFolderW(&bi)) {
+          wchar_t path[MAX_PATH]{};
+          if (SHGetPathFromIDListW(pidl,path)) SetWindowTextW(s->directory,path);
+          CoTaskMemFree(pidl);
+        }
+        return 0;
+      }
+      if (LOWORD(wparam) == kCheckLogin) {
+        login_ui::Check();
+        UpdateAccount(s);
+        return 0;
+      }
       const int id = LOWORD(wparam);
       if (id == IDOK) {
         if (SaveSettings(s)) {
@@ -1185,3 +1289,7 @@ bool OpenPreferencesPage(HWND winamp) {
 }
 
 }  // namespace necloud
+
+login_ui::QualityCaps login_ui::FetchCaps(long long song) {
+  return necloud::FetchQualityCaps(song);
+}

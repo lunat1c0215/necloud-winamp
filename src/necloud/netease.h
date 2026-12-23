@@ -14,6 +14,8 @@ struct SongInfo {
   long long album_id = 0;
   std::string cover_url;
   int duration_seconds = 0;
+  int year = 0;
+  int track_number = 0;
 };
 
 struct PlaylistInfo {

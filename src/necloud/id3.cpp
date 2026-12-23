@@ -71,11 +71,14 @@ std::string BuildId3Tag(const std::string& title_utf8,
                         const std::string& artist_utf8,
                         const std::string& album_utf8,
                         const std::string& cover_mime,
-                        const std::string& cover_data) {
+                        const std::string& cover_data,
+                        int year, int track_number) {
   std::string body;
   body += Utf16TextFrame("TIT2", title_utf8);
   body += Utf16TextFrame("TPE1", artist_utf8);
   body += Utf16TextFrame("TALB", album_utf8);
+  if (year > 0) body += Utf16TextFrame("TYER", std::to_string(year));
+  if (track_number > 0) body += Utf16TextFrame("TRCK", std::to_string(track_number));
   body += ApicFrame(cover_mime, cover_data);
 
   std::string tag;

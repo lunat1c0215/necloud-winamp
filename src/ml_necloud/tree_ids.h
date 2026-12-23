@@ -21,6 +21,11 @@ inline constexpr uintptr_t kSubscribedPlaylistsId = 0x4E43000C;
 inline constexpr uintptr_t kNowPlayingId = 0x4E43000D;
 inline constexpr uintptr_t kRecentWeekId = 0x4E43000E;
 
+inline constexpr uintptr_t kDownloadsId = 0x4E43000F;
+inline constexpr uintptr_t kRunningId = 0x4E430010;
+inline constexpr uintptr_t kFinishedId = 0x4E430011;
+inline constexpr uintptr_t kFailedId = 0x4E430012;
+
 inline constexpr uintptr_t kEmptyId = 0x4E43F000;
 inline constexpr uintptr_t kEmptyAlbumsId = 0x4E43F001;
 inline constexpr uintptr_t kAlbumPlaceholderId = 0x4E43F002;
@@ -37,12 +42,16 @@ struct Node {
 };
 
 // Keep the fixed tree shape beside the IDs so invalid references fail at build time.
-inline constexpr std::array<Node, 18> kFixedNodes{{
+inline constexpr std::array<Node, 22> kFixedNodes{{
     {kRootId, 0},
     {kLikedId, kRootId},
     {kRecentId, kRootId},
     {kCreatedPlaylistsId, kRootId},
     {kSubscribedPlaylistsId, kRootId},
+    {kDownloadsId, kRootId},
+    {kRunningId, kDownloadsId},
+    {kFinishedId, kDownloadsId},
+    {kFailedId, kDownloadsId},
     {kAccountId, kAccountSettingsId},
     {kSettingsId, kAccountSettingsId},
     {kAccountSettingsId, kRootId},

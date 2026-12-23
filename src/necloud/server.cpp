@@ -1936,8 +1936,10 @@ void HttpServer::ServeQualityCapabilities(SOCKET client, const std::string& ids,
                                           bool head_only) {
   const unsigned long long now_tick = GetTickCount64();
   bool from_cache = false;
+  long long probe_user = -1;
   {
     std::lock_guard<std::mutex> lock(caps_mutex_);
+    probe_user = caps_user_id_;
     if (caps_valid_ && caps_expires_ > now_tick && caps_sample_id_ > 0) {
       from_cache = true;
     }
@@ -2040,7 +2042,14 @@ void HttpServer::ServeQualityCapabilities(SOCKET client, const std::string& ids,
       break;
     }
 
-    std::lock_guard<std::mutex> lock(caps_mutex_);
+    std::unique_lock<std::mutex> lock(caps_mutex_);
+    if (probe_user != caps_user_id_) {
+      lock.unlock();
+      // Discard a probe started under a previous account.
+      SendSimple(client, 409, "Conflict", "{}",
+                 "application/json; charset=utf-8", head_only);
+      return;
+    }
     // 没有样本歌就不覆盖已有结果，避免一次无参调用把探测结论冲掉。
     if (sample_id > 0) {
       caps_valid_ = true;
@@ -2095,10 +2104,25 @@ void HttpServer::ServeStatus(SOCKET client, bool head_only) {
   AccountInfo account;
   std::string error;
   bool ok = client_->Account(&account, &error);
+  if (ok) {
+    std::lock_guard<std::mutex> lock(caps_mutex_);
+    if (caps_user_id_ != account.user_id || !account.logged_in) {
+      caps_user_id_ = account.user_id;
+      caps_valid_ = false;
+      caps_hires_ = false;
+      caps_sample_id_ = 0;
+      caps_sample_maxbr_ = 0;
+      caps_hires_played_.clear();
+      caps_logged_in_ = caps_vip_ = caps_music_package_ = false;
+      caps_vip_expire_.clear();
+    }
+  }
   cJSON* root = cJSON_CreateObject();
   cJSON_AddBoolToObject(root, "ok", 1);
   cJSON_AddNumberToObject(root, "port", port_);
   cJSON_AddBoolToObject(root, "accountQuery", ok ? 1 : 0);
+  cJSON_AddBoolToObject(root, "expired", ok && !account.logged_in &&
+      client_->cookie().find("MUSIC_U=") != std::string::npos);
   cJSON_AddBoolToObject(root, "loggedIn", account.logged_in ? 1 : 0);
   cJSON_AddStringToObject(root, "nickname", account.nickname.c_str());
   cJSON_AddNumberToObject(root, "userId",
