@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="300" viewBox="0 0 840 300" role="img">
+<style>text{font:22px "Segoe UI","Microsoft YaHei",sans-serif;fill:#17365a}.cap{font-size:18px;fill:#3e6189}.bold{font-weight:700}.note{font-size:19px;fill:#065caa;font-weight:600}.file{font:21px Consolas,monospace}</style>
+<defs>
+<g id="folder"><path d="M0 1h12l4 5h16v20H0Z" fill="#edac19"/><path d="M0 9h33l-2 17H0Z" fill="#ffd564"/></g>
+<g id="file"><path d="M2 0h16l8 8v22H2Z" fill="#fff" stroke="#6996bf" stroke-width="1.6"/><path d="M18 0v9h8M7 15h14M7 21h14" fill="none" stroke="#6996bf" stroke-width="1.6"/></g>
+<path id="arrow" d="M0 0h47m-10-10 10 10-10 10" fill="none" stroke="#0874cf" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</defs>
+<rect x="1" y="1" width="838" height="298" rx="18" fill="#f3f8fe" stroke="#c2d7ed"/>
+<title>解压后，将两个 DLL 文件直接复制到 Winamp 的 Plugins 文件夹</title>
+<text x="30" y="41" class="cap">解压后的文件</text>
+<text x="408" y="41" class="cap">Winamp 安装目录</text>
+<rect x="24" y="93" width="276" height="126" rx="12" fill="#fff" stroke="#c2d7ed"/>
+<use href="#file" x="43" y="116"/><use href="#file" x="43" y="167"/>
+<text class="file" x="81" y="138">gen_necloud.dll</text>
+<text class="file" x="81" y="189">ml_necloud.dll</text>
+<text class="note" x="329" y="146">复制</text><use href="#arrow" x="324" y="169"/>
+<use href="#folder" x="410" y="61"/><text x="456" y="84" class="bold">Winamp</text>
+<path d="M426 93v151h29M426 124h29" stroke="#8faecc" stroke-width="2" fill="none"/>
+<rect x="449" y="100" width="361" height="121" rx="10" stroke="#0874cf" stroke-width="2" fill="#e1f1ff"/>
+<use href="#folder" x="464" y="110"/><text x="508" y="131" class="bold">Plugins</text>
+<path d="M480 141v58h22M480 159h22" stroke="#8faecc" stroke-width="2" fill="none"/>
+<text class="file" x="512" y="166">gen_necloud.dll</text><text class="file" x="512" y="205">ml_necloud.dll</text>
+<use href="#file" x="466" y="231"/><text class="file" x="508" y="253">winamp.exe</text>
+<text class="cap" x="31" y="253">两个文件需同时复制</text>
+</svg>

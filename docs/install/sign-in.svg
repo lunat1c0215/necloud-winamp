@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="300" viewBox="0 0 840 300" role="img">
+<style>text{font:22px "Segoe UI","Microsoft YaHei",sans-serif;fill:#17365a}.cap{font-size:18px;fill:#3e6189}.bold{font-weight:700}.note{font-size:19px;fill:#065caa;font-weight:600}.file{font:21px Consolas,monospace}</style>
+<defs>
+<g id="folder"><path d="M0 1h12l4 5h16v20H0Z" fill="#edac19"/><path d="M0 9h33l-2 17H0Z" fill="#ffd564"/></g>
+<g id="file"><path d="M2 0h16l8 8v22H2Z" fill="#fff" stroke="#6996bf" stroke-width="1.6"/><path d="M18 0v9h8M7 15h14M7 21h14" fill="none" stroke="#6996bf" stroke-width="1.6"/></g>
+<path id="arrow" d="M0 0h47m-10-10 10 10-10 10" fill="none" stroke="#0874cf" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</defs>
+<rect x="1" y="1" width="838" height="298" rx="18" fill="#f3f8fe" stroke="#c2d7ed"/>
+<title>展开网易云音乐和账号与设置，双击登录，登录后打开我喜欢的音乐</title>
+<text x="30" y="41" class="cap">媒体库左侧导航</text>
+<rect x="26" y="60" width="406" height="217" rx="12" fill="#fff" stroke="#c2d7ed"/>
+<path d="M49 85h16l-8 10ZM85 188h16l-8 10Z" fill="#486889"/>
+<text class="bold" x="80" y="99">网易云音乐</text>
+<path d="M57 107v86h21M57 140h22M93 208v33h24" stroke="#8faecc" stroke-width="2" fill="none"/>
+<rect x="83" y="119" width="326" height="43" rx="8" fill="#e4f7ed"/>
+<text x="113" y="148">我喜欢的音乐</text>
+<text x="113" y="201" class="bold">账号与设置</text>
+<rect x="113" y="219" width="296" height="43" rx="8" fill="#e1f1ff"/>
+<text x="133" y="248">点击登录网易云音乐</text>
+<path d="M411 240h69M411 140h69" stroke="#95b6d2" stroke-width="2" stroke-dasharray="5 4"/>
+<circle cx="504" cy="240" r="17" fill="#0874cf"/><circle cx="504" cy="140" r="17" fill="#168356"/>
+<g text-anchor="middle"><text x="504" y="247" style="fill:white;font-weight:bold">1</text><text x="504" y="147" style="fill:white;font-weight:bold">2</text></g>
+<text x="535" y="247" class="note">双击此项，打开登录窗口</text>
+<text x="535" y="147" class="note" style="fill:#106d49">登录成功后，打开歌曲列表</text>
+</svg>
