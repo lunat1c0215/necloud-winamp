@@ -2,7 +2,7 @@
 
 支持第三方登录的 Winamp 插件。
 
-https://github.com/user-attachments/assets/386dfb1a-f7d0-4e86-a43d-96e0e035826d
+https://github.com/user-attachments/assets/edd2962e-9388-4f1f-9058-64179a60f9c2
 
 当前版本：**v1.0.1.5**
 
