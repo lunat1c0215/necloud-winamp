@@ -7,6 +7,18 @@ https://github.com/user-attachments/assets/386dfb1a-f7d0-4e86-a43d-96e0e035826d
 
 当前版本：**v1.0.1.4**
 
+## 安装与首次使用
+
+NECloud 是 Winamp 的媒体库插件。安装前，请确认已安装 **Winamp 5.666（32 位）**，并启用媒体库（Media Library）组件。
+
+1. **获取插件。** 在 [最新版本发布页](https://github.com/lunat1c0215/necloud-winamp/releases/latest) 的 **Assets** 列表中，选择以 `NECloud-Winamp-` 开头的 ZIP 压缩包。标有 `Source code` 的文件是源代码，无需下载。
+2. **定位安装目录。** 右键单击桌面上的 Winamp 快捷方式，选择「打开文件所在的位置」。在 `winamp.exe` 所在目录中打开 `Plugins` 文件夹。
+3. **安装插件。** 完全退出 Winamp，解压下载的 ZIP 文件，将 `gen_necloud.dll` 和 `ml_necloud.dll` 直接复制到 `Plugins` 文件夹中。升级时请同时替换这两个文件。
+4. **确认安装。** 重新启动 Winamp，打开「媒体库」。左侧出现「网易云音乐」即表示插件已加载。
+5. **登录并播放。** 展开「网易云音乐」→「账号与设置」，双击「点击登录网易云音乐」，按窗口提示完成登录。显示「已登录」后，打开「我喜欢的音乐」，双击歌曲即可播放。
+
+若未出现「网易云音乐」，请确认两个 DLL 文件均直接位于 `Plugins` 目录下，而非解压后生成的子文件夹中。
+
 ## v1.0.1.4
 
 - 新增下载管理，支持多选及当前列表下载、暂停、续传、重试和队列恢复。
