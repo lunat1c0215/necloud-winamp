@@ -8,11 +8,6 @@
     <img src="docs/necloud-preview.webp" width="800" alt="NECloud for Winamp 横屏宣传片：曲库、搜索、播放、下载和逐字歌词">
   </a>
 </p>
-<p align="center">
-  <a href="https://github.com/lunat1c0215/necloud-winamp/releases/download/v1.0.1.4/NECloud-GitHub-Aligned-16x9.mp4">横屏宣传片 · 有声版（29.8 秒）</a>
-  · <a href="https://github.com/lunat1c0215/necloud-winamp/releases/latest">下载最新版</a>
-</p>
-
 当前版本：**v1.0.1.4**
 
 ## v1.0.1.4
