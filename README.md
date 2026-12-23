@@ -3,11 +3,8 @@
 把网易云音乐接进 Winamp 媒体库的原生插件。没有独立播放器窗口，
 歌单、播放、封面、快捷键全部走 Winamp 自己的媒体库和播放列表。
 
-<p align="center">
-  <a href="https://github.com/lunat1c0215/necloud-winamp/releases/download/v1.0.1.4/NECloud-GitHub-Aligned-16x9.mp4">
-    <img src="docs/necloud-preview.webp" width="800" alt="NECloud for Winamp 横屏宣传片：曲库、搜索、播放、下载和逐字歌词">
-  </a>
-</p>
+https://github.com/user-attachments/assets/386dfb1a-f7d0-4e86-a43d-96e0e035826d
+
 当前版本：**v1.0.1.4**
 
 ## v1.0.1.4
