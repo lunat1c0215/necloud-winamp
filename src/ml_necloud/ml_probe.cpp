@@ -17,7 +17,7 @@ INT_PTR g_recent_id = 0;
 INT_PTR g_playlists_id = 0;
 
 char* RootTitle() {
-  static char title[] = "网易云音乐";
+  static char title[] = "NECloud";
   return title;
 }
 

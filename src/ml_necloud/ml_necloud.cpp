@@ -1258,7 +1258,7 @@ void RequestCoversRange(ViewState* view, size_t first, size_t last) {
         }
       }
     }
-    // 网易云条目可以只凭 song id 让服务端解析封面：
+    // 在线条目可以只凭 song id 让服务端解析封面：
     // /api/cover?id=<id>&url= 时由 SongDetail 补齐 cover_url。
     // 本地文件 id=0 已在上面被 cover_key<=0 过滤。
     if (!view->cover_requested.insert(cover_key).second) continue;
@@ -1621,7 +1621,7 @@ int NpIpcIntArg(HWND winamp, WPARAM arg, LPARAM command) {
   return static_cast<int>(result);
 }
 
-// 当前曲目剩余时间低于阈值时，把下一首（若是网易云流）排进预取队列。
+// 当前曲目剩余时间低于阈值时，把下一首（若是在线音频流）排进预取队列。
 void MaybePrefetchNextTrack() {
   const auto settings = config::Current();
   if (!settings->prefetch) return;
@@ -2102,7 +2102,7 @@ int ParseLengthText(const wchar_t* text) {
 }
 
 // 读取 Winamp 原生播放列表，作为媒体库「正在播放」的数据源。
-// 标题/时长走 IPC_PE_GETINDEXTITLEW（进程内），文件名用于识别网易云曲目 id。
+// 标题/时长走 IPC_PE_GETINDEXTITLEW（进程内），文件名用于识别在线曲目 id。
 void BuildNowPlayingTracks(std::vector<TrackEntry>* out) {
   if (!out) return;
   out->clear();
@@ -2650,7 +2650,7 @@ LRESULT CALLBACK ViewWndProcImpl(HWND hwnd, UINT message, WPARAM wparam,
             break;
           default:
             if (view->status) {
-              SetWindowTextW(view->status, L"当前播放的不是网易云曲目");
+              SetWindowTextW(view->status, L"当前播放的不是在线曲目");
             }
             break;
         }
@@ -2934,7 +2934,7 @@ ViewState* CreateView(UINT_PTR item, HWND parent) {
                    TRUE);
       SendMessageW(view->search, 0x1501, TRUE,
                    reinterpret_cast<LPARAM>(
-                       online_search ? L"搜索网易云音乐，回车确认"
+                       online_search ? L"搜索在线音乐，回车确认"
                                      : L"在我喜欢的音乐中搜索…"));
       if (online_search) {
         SetWindowLongPtrW(view->search, GWLP_USERDATA,
@@ -5442,7 +5442,7 @@ void ApplyAccount(const UiAction& result) {
     if (state.blocked) state.caps = {};
     state.expired = result.expired;
     state.title = result.signed_in ? result.account_title :
-        (result.expired ? L"登录已过期，点击重新登录" : L"点击登录网易云音乐");
+        (result.expired ? L"登录已过期，点击重新登录" : L"点击登录第三方账号");
     if (notify) {
       auto view = g_views.find(g_selected_id);
       if (view != g_views.end()) ShowToast(view->second, state.title);
@@ -5689,7 +5689,7 @@ int InitImpl() {
   view_class.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
   view_class.lpszClassName = kViewClass;
   RegisterClassExW(&view_class);
-  g_root = AddItem(0, kRootId, L"网易云音乐", true);
+  g_root = AddItem(0, kRootId, L"NECloud", true);
   g_online_search = AddItem(kRootId, kOnlineSearchId, L"在线搜索", false);
   g_liked = AddItem(kRootId, kLikedId, L"我喜欢的音乐", false);
   g_daily = AddItem(kRootId, kDailyId, L"每日推荐", false);
@@ -5890,7 +5890,7 @@ INT_PTR MessageProcImpl(int type, INT_PTR param1, INT_PTR param2,
         PostMessageW(gen, kOpenLoginMessage, 0, 0);
       } else {
         MessageBoxW(g_plugin.hwndLibraryParent,
-                    L"网易云服务插件未加载，无法打开登录窗口。",
+                    L"NECloud 服务插件未加载，无法打开登录窗口。",
                     L"NECloud", MB_ICONWARNING);
       }
       return 1;

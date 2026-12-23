@@ -1,7 +1,6 @@
 # NECloud for Winamp
 
-把网易云音乐接进 Winamp 媒体库的原生插件。没有独立播放器窗口，
-歌单、播放、封面、快捷键全部走 Winamp 自己的媒体库和播放列表。
+支持第三方登录的 Winamp 插件。
 
 https://github.com/user-attachments/assets/386dfb1a-f7d0-4e86-a43d-96e0e035826d
 
@@ -17,16 +16,16 @@ NECloud 是 Winamp 的媒体库插件。安装前，请确认已安装 **Winamp 
 
    ![将两个 DLL 直接复制到与 winamp.exe 同级的 Plugins 文件夹](docs/install/plugin-files.svg)
 
-4. **确认安装。** 重新启动 Winamp，打开「媒体库」。左侧出现「网易云音乐」即表示插件已加载。
+4. **确认安装。** 重新启动 Winamp，打开「媒体库」。左侧「历史」下方出现新的音乐服务入口即表示插件已加载。
 
-   ![Winamp 媒体库实机截图：历史下方出现网易云音乐](docs/install/media-library.png)
+   ![媒体库导航示意：在历史下方找到新增入口](docs/install/media-library.svg)
 
-5. **登录并播放。** 展开「网易云音乐」→「账号与设置」，双击「点击登录网易云音乐」，按窗口提示完成登录。显示「已登录」后，打开「我喜欢的音乐」，双击歌曲即可播放。
+5. **登录并播放。** 展开新增入口，进入「账号与设置」，双击登录项，按窗口提示完成登录。显示「已登录」后，打开「我喜欢的音乐」，双击歌曲即可播放。
 
    ![登录路径示意：先双击登录入口，再打开我喜欢的音乐](docs/install/sign-in.svg)
 
 
-若未出现「网易云音乐」，请确认两个 DLL 文件均直接位于 `Plugins` 目录下，而非解压后生成的子文件夹中。
+若未出现新增入口，请确认两个 DLL 文件均直接位于 `Plugins` 目录下，而非解压后生成的子文件夹中。
 
 ## v1.0.1.4
 
@@ -111,7 +110,7 @@ src\ml_necloud\ml_necloud.dll    -> <Winamp>\Plugins\ml_necloud.dll
 ## 目录
 
 ```text
-src/necloud       gen 插件：登录、HTTP 源、网易云 API、会话
+src/necloud       gen 插件：登录、HTTP 源、音乐服务 API、会话
 src/ml_necloud    ml 插件：媒体库树、列表视图、设置页、私人 FM
 src/common        配置、缓存、直链缓存（两个 DLL 共用）
 src/sdk           Winamp 插件 SDK 头文件
@@ -130,7 +129,7 @@ docs/DEVELOPMENT.md  开发记录：SDK 契约、逆向结论、逐项改动与�
 ## 已知限制
 
 - 私人 FM 的队列就是原生播放列表，切到别的歌单并播放后 FM 会话结束
-- 播放行为不回写网易云听歌记录（未实现 scrobble）
+- 播放行为不回写第三方账号的听歌记录（未实现 scrobble）
 - 私人 FM 暂无「不喜欢」反馈
 - Hi-Res 需要黑胶 SVIP；没有 SVIP 时该档位会置灰并在播放时降级
 

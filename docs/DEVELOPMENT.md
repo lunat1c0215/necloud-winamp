@@ -22,7 +22,7 @@
 
 1. Winamp 5.6.6 GPP / IPC 契约表
 2. Winamp 5.6.6.3516 逆向分析结论（窗口 / 吸附子系统）
-3. 网易云 × Winamp 原生插件开发规范与工作步骤
+3. 音乐平台 × Winamp 原生插件开发规范与工作步骤
 4. M1 内嵌 HTTP 源验收记录
 5. M2 结果：Winamp 原生媒体库节点与歌单播放
 6. M3 结果：登录窗口与 DPAPI 会话
@@ -114,7 +114,7 @@
 |---|---|---|
 | GPP 入口 | `src/necloud/gen_necloud.cpp` | 已加载 |
 | 内嵌 HTTP | `src/necloud/server.cpp` | 已跑通 |
-| 网易 API | `src/necloud/netease.cpp` | 已跑通 |
+| 音乐服务 API | `src/necloud/netease.cpp` | 已跑通 |
 | weapi 加密 | `src/necloud/crypto.cpp` | 与 Node 基准逐字节一致 |
 | ID3 | `src/necloud/id3.cpp` | 已跑通 |
 | 媒体库树 | `src/ml_necloud/ml_necloud.cpp` | 已跑通 |
@@ -362,7 +362,7 @@ typedef struct {
 
 ---
 
-## 网易云 × Winamp 原生插件开发规范与工作步骤
+## 音乐平台 × Winamp 原生插件开发规范与工作步骤
 
 > 当前状态（2026-10-29）：M0、M1、M2 完成。媒体库树、真实歌单、喜欢列表、最近播放与原生播放列表注入均已实测；
 > 歌单增量同步（新增/删除/改名/重排/加歌）已实测，见 `docs/playlist-sync.md`。
@@ -375,8 +375,8 @@ typedef struct {
 | 版本 | v1.0 |
 | 日期 | 2026-10-29 |
 | 状态 | 立项规范（尚未开始编码） |
-| 适用 | Winamp 5.6.6 build 3516 (x86) + 网易云音乐（VIP 110） |
-| 目标 | 以进程内原生插件实现，做到用户无法分辨「本地文件」与「网易云流」 |
+| 适用 | Winamp 5.6.6 build 3516 (x86) + NECloud（VIP 110） |
+| 目标 | 以进程内原生插件实现，做到用户无法分辨「本地文件」与「在线音频流」 |
 
 ---
 
@@ -399,7 +399,7 @@ typedef struct {
 
 #### 1.1 目标定义
 
-不是「让 Winamp 能放网易云」，而是**把网易云做成 Winamp 内部的一个音乐源**：
+不是「让 Winamp 播放在线音乐」，而是**把音乐平台做成 Winamp 内部的一个音乐源**：
 
 - 所有交互入口在 Winamp 自身 UI 内（媒体库、右键菜单、播放列表、热键、托盘）。
 - 所有元数据走 Winamp 自己的显示通道（列表行、主窗口、文件信息、ATF）。
@@ -410,13 +410,13 @@ typedef struct {
 
 | # | 验收项 | 判定方法 |
 |---|---|---|
-| 1 | 播放列表行显示 `网易云 · 歌手 - 歌名` | 截图比对，非 URL |
+| 1 | 播放列表行显示 `NECloud · 歌手 - 歌名` | 截图比对，非 URL |
 | 2 | 主窗口显示 `320 kbps / 44 kHz / stereo` | 截图，与本地 320k MP3 一致 |
-| 3 | 时长与网页一致（±1 s） | 对比网易云网页与 Winamp 进度条 |
+| 3 | 时长与网页一致（±1 s） | 对比音乐平台网页与 Winamp 进度条 |
 | 4 | 任意位置拖动进度条，声音连续无爆音 | 10 次随机拖动，听感 + 波形 |
 | 5 | 同一首歌连续 3 次请求，ID3 tag 字节数完全一致 | 抓包比对 `Content-Length` |
 | 6 | scrobbler 类插件能正确分离 artist / title | 插件日志 |
-| 7 | 媒体库出现「网易云音乐」节点并可展开 | 截图 |
+| 7 | 媒体库出现「NECloud」节点并可展开 | 截图 |
 | 8 | 粘贴歌单链接到 Winamp 后 3 秒内开始播放 | 秒表 |
 | 9 | 换 3 套经典皮肤，歌词窗配色跟随 | 截图比对 |
 | 10 | 关闭 Winamp 后无残留进程、无端口占用 | 任务管理器 + `netstat` |
@@ -623,7 +623,7 @@ winamp/
 
 | 项 | 内容 |
 |---|---|
-| 目标 | 「网易云音乐」出现在媒体库树中 |
+| 目标 | 「NECloud」出现在媒体库树中 |
 | 步骤 | 1) 按 `ml.h` 注册 ML 插件，拿到 `ml` 函数表<br>2) `AddTreeItem` 挂根节点与子节点<br>3) 子节点点击 → 生成播放列表条目<br>4) 图标按 16×16 规范提供，跟随皮肤<br>5) 卸载时移除节点，避免残影 |
 | 产出 | 可展开的节点树 |
 | 验收 | 展开/折叠/切换歌单 20 次无泄漏、无崩溃 |
@@ -993,7 +993,7 @@ BaseWindow_RootWnd        Winamp 的窗口框架（皮肤标题栏、关窗按�
 | 插件崩溃导致 Winamp 崩溃 | 中 | 高 | 全边界 try/catch、无跨边界异常、JSON 容错 | any crash |
 | 32/64 位错配 | 中 | 高 | 构建脚本强制 `Win32`，CI 检查 PE 头 | 插件不加载 |
 | ML 接口文档残缺 | 高 | 中 | 先做最小节点，靠 C 级观测推进 | 树节点不显示 |
-| 网易接口变更 | 高 | 高 | API 收敛 `necore`，运行时降级 + 日志 | 解析失败率上升 |
+| 音乐服务接口变更 | 高 | 高 | API 收敛 `necore`，运行时降级 + 日志 | 解析失败率上升 |
 | 二维码接口已死 | 已确认 | — | 走 WebView2 | — |
 | 端口占用/多实例 | 中 | 中 | 固定端口 + 随机回退 | bind 失败 |
 | 封面导致 tag 长度漂移 | 中 | 高 | 落盘 + 负缓存 + 单次计算 | 声音异常 |
@@ -1145,7 +1145,7 @@ ML_IPC_SENDTOWINAMP = 0x302
 当前树结构：
 
 ```text
-网易云音乐
+NECloud
 ├─ 我喜欢的音乐
 ├─ 最近播放
 └─ 我的歌单
@@ -1171,7 +1171,7 @@ ML_IPC_SENDTOWINAMP = 0x302
 - 节点 ID 由插件固定分配，`ML_MSG_TREE_ONCLICK` 的 `param1` 直接返回该 ID。
 - 网络请求和 1774 首大列表解析放在工作线程，树节点更新通过消息窗口 `PostMessage` 回 UI 线程，避免 `quit` 时死锁。
 
-### 3. 网易云 API 实测
+### 3. 音乐服务 API 实测
 
 测试程序：`src/necloud/tests/playlist_test.exe`
 
@@ -1302,7 +1302,7 @@ src/third_party/webview2/ Microsoft.Web.WebView2 1.0.4314.35（仅头文件与 x
 
 | 入口 | 行为 |
 |---|---|
-| 媒体库 → 网易云音乐 → 登录 / 切换账号（双击/回车） | PostMessage 给 gen 插件打开登录窗口 |
+| 媒体库 → NECloud → 登录 / 切换账号（双击/回车） | PostMessage 给 gen 插件打开登录窗口 |
 | Winamp 偏好设置 → 插件 → 常规用途 → NECloud → 配置 | 直接打开登录窗口 |
 | 登录成功后 | gen 重新加载会话，媒体库广播刷新歌单树 |
 
@@ -1501,7 +1501,7 @@ P2-1 共用配置（已完成）
 | [x] P4-8 | 收藏歌曲 L1：右键收藏/取消收藏、状态栏、`liked_ids` 预取、标题后红心 | 0.4 d | `docs/fix-like-v1.md`；`/api/liked/ids` 1774；收藏 1774→1775、取消→1774；菜单文案随状态切换；状态栏 `已收藏：spiral` / `已取消收藏：spiral`；标题后红色 `♥` 显示/取消即时消失/喜欢视图不显示；无新增 `[fault]`；截图 `out/like-menu.png`、`out/like-menu-unlike.png`、`out/like-heart-online2.png`、`out/like-heart-liked-hidden.png` |
 | [x] P4-9 | 每日推荐：`/weapi/v3/discovery/recommend/songs`、`/api/tracks?daily=1`、树节点、快照刷新 | 0.3 d | `docs/fix-daily.md`；`/api/tracks?daily=1` 200/34 首、`/pl.m3u?daily=1` 200；树节点位于「我喜欢的音乐」下方；双击首行播放，列表 34、进度 28411→30431 ms；截图 `out/daily-view.png`；无新增 `[fault]` |
 | [x] P4-10 | 私人 FM / 流式歌单：批次取歌、原生列表尾部自动追加、媒体库镜像视图、右键收藏 | 2 d | `docs/fix-private-fm.md`；首批 9（对齐 radio/get 每批约 3 首，避免 10 首时多打一次且丢弃 2 首）、续接 6、阈值 3 首；实测 10→16→22 去重 22/22；636 顺序钩子 FM `pos=4→next=5`、非 FM `-1`；上一首 `5→4`；shuffle=1 跨重启保持；镜像视图 10→16 行、封面正常、收藏 `id=2083285485` 成功并显示红心；`[fault]=0`；2026-11-01 修复 `enqueueFileWithMetaStructW.length` 秒/`itemRecordW.length` 毫秒混用导致的 `7483:20` 等异常时长；新版续接日志 `dur=0`，导出 `Winamp.m3u` 新增项均为 `#EXTINF:-1`；截图 `out/fm-view-v1.png`、`out/fm-view-liked.png`、`out/fm-view-append.png`、`out/private-fm-playlist-final.png`；未做 40 分钟长播与「不喜欢」反馈，视觉截图复核未执行 |
-| [x] P4-11 | 「最近播放」数据源修正：`/weapi/play-record/song/list`、按 `playTime` 倒序、`weekData` 回退 | 0.2 d | `docs/fix-recent.md`；修复前取 `allData` 全时段排行；修复后 `count=300`，首行 `Lost It To Trying / Son Lux`，界面 `rows=300`；截图 `out/recent-view-fixed.png`；Winamp 内播放未回写网易云听歌记录（未实现 scrobble） |
+| [x] P4-11 | 「最近播放」数据源修正：`/weapi/play-record/song/list`、按 `playTime` 倒序、`weekData` 回退 | 0.2 d | `docs/fix-recent.md`；修复前取 `allData` 全时段排行；修复后 `count=300`，首行 `Lost It To Trying / Son Lux`，界面 `rows=300`；截图 `out/recent-view-fixed.png`；Winamp 内播放未回写第三方账号的听歌记录（未实现 scrobble） |
 | [x] P4-12 | 「我的歌单」细分为「我创建的歌单」/「我收藏的歌单」；媒体库自带「正在播放」替换为插件的当前队列视图 | 0.6 d | `docs/fix-playlists-and-nowplaying.md`；`/api/playlists` 输出 `subscribed`；实测 `created=7 subscribed=50`，树中两组独立展开；`[ml] now playing replaced id=8015 builtin=8001`，`now playing fill rows=16 pos=4`，`oncreateview id=8015`；已知 `INSERTW` 不按 insert-after 生效，替换节点位于一级列表末尾 |
 
 ### 6.1 在线搜索 V2（设计中，见 `docs/online-search-v2.md`）
@@ -2039,7 +2039,7 @@ pwsh -NoProfile -File tools\stress-http.ps1 -DurationSeconds 20 -Workers 16 -Out
 
 ### 1. 目标
 
-1. 设置入口放在媒体库一级节点「网易云音乐」内部，与「我喜欢的音乐」「最近播放」「我的歌单」同级。
+1. 设置入口放在媒体库一级节点「NECloud」内部，与「我喜欢的音乐」「最近播放」「我的歌单」同级。
 2. 使用原生 Win32 控件，不引入 WebView、资源文件或额外运行时。
 3. 四组设置：缓存、播放、界面、诊断。
 4. 保存只写发生变化的键；取消不修改 ini。
@@ -2053,7 +2053,7 @@ pwsh -NoProfile -File tools\stress-http.ps1 -DurationSeconds 20 -Workers 16 -Out
 | 项 | 值 |
 |---|---|
 | 节点 ID | `0x4E430006` (`kSettingsId`) |
-| 父节点 | `0x4E430001`（「网易云音乐」，媒体库一级节点） |
+| 父节点 | `0x4E430001`（「NECloud」，媒体库一级节点） |
 | 标题 | `设置` |
 | 子节点 | 无 |
 | 打开方式 | 双击或回车；单击只选中 |
@@ -2139,7 +2139,7 @@ src/ml_necloud/build.bat    BUILD_OK
 
 #### 3.2 节点与入口
 
-- `out/settings-p2-2-tree.png`：显示「设置」位于「网易云音乐」下，与「我喜欢的音乐」「最近播放」「登录 / 切换账号」「我的歌单」同级。
+- `out/settings-p2-2-tree.png`：显示「设置」位于「NECloud」下，与「我喜欢的音乐」「最近播放」「登录 / 切换账号」「我的歌单」同级。
 - 实际鼠标双击「设置」节点后，`FindWindowW("NECloud.SettingsWindow")` 返回有效窗口。
 - 截图：`out/settings-p2-2-entry.png`。
 
@@ -2429,10 +2429,10 @@ out/prefs-necloud-playback.png        播放页签
 
 ### 结论
 
-网易云收藏专辑可以抓取，且已接入原生媒体库：
+音乐平台收藏专辑可以抓取，且已接入原生媒体库：
 
 ```text
-网易云音乐
+NECloud
 ├─ 我喜欢的音乐
 ├─ 最近播放
 ├─ 我的歌单
@@ -2519,7 +2519,7 @@ ms=3527.6`）。这是逐项 `ML_IPC_TREEITEM_ADDW` 的同步开销；后续刷�
 收藏专辑已从“启动即建 342 个节点”改为“启动只建一个占位节点，点击后展开”：
 
 ```text
-网易云音乐
+NECloud
 └─ 收藏的专辑
    └─ （342 张专辑，点击展开）
 ```
@@ -2581,7 +2581,7 @@ out/albums-expanded-342-final.png       点击后 342 个专辑节点
 
 ### 目标
 
-在媒体库「网易云音乐」一级节点下新增「每日推荐」，复用现有原生歌曲视图与播放链路：
+在媒体库「NECloud」一级节点下新增「每日推荐」，复用现有原生歌曲视图与播放链路：
 
 - 不新增独立窗口、不引入 WebView；
 - 不复制歌曲列表逻辑；
@@ -2590,7 +2590,7 @@ out/albums-expanded-342-final.png       点击后 342 个专辑节点
 
 ### 接口
 
-网易云侧：
+服务端：
 
 ```text
 POST /weapi/v3/discovery/recommend/songs
@@ -2740,7 +2740,7 @@ GET /api/like?id=<songId>&like=1|0
 `/api/liked/ids` 与「我喜欢的音乐」详情都绕过 5 分钟磁盘缓存
 （`allow_cache=false`），避免收藏后短时间内读到旧列表。
 
-网易云侧：
+服务端：
 
 ```text
 POST /weapi/song/like
@@ -2809,7 +2809,7 @@ CSRF 从当前会话 cookie 的 `__csrf` 取值，复用现有 weapi 加密与 c
 
 ### 2. 修复
 
-改用网易云「最近播放歌曲」接口（对照工作区参考实现
+改用音乐平台「最近播放歌曲」接口（对照工作区参考实现
 `re/refs/NeteaseCloudMusicApi-4.32.0.tgz` 的 `module/record_recent_song.js`）：
 
 ```text
@@ -2861,7 +2861,7 @@ GET /api/tracks?recent=1 -> 200, 300 首
 
 | 项 | 说明 |
 |---|---|
-| 记录来源 | 只包含网易云账号记录的播放；通过本插件 `/s/<id>` 的播放目前不会回写听歌记录 |
+| 记录来源 | 只包含音乐平台账号记录的播放；通过本插件 `/s/<id>` 的播放目前不会回写听歌记录 |
 | 重复项 | 同一首歌多次播放会出现多行（按播放事件，不是去重歌单） |
 | 数量 | 接口返回 300 条（`total=300`），`limit` 参数实测未收窄 |
 | 时间显示 | 视图暂不显示 `playTime`，仅按时间倒序 |
@@ -2885,7 +2885,7 @@ GET /api/tracks?recent=1 -> 200, 300 首
 └──────────────────────────────────────────┘
 ```
 
-首版只作用于 `kLikedId`，不请求网易云搜索 API，完全使用当前已加载的
+首版只作用于 `kLikedId`，不请求音乐平台搜索 API，完全使用当前已加载的
 `ViewState::tracks` 做本地过滤。
 
 ### 实现
@@ -3156,7 +3156,7 @@ out/playlist-snapshot-clean-p4-3.bin
 
 ## 歌单更新同步（M2 收尾）
 
-> 问题：网易云上的歌单发生变化时，Winamp 这边会怎么样？
+> 问题：平台上的歌单发生变化时，Winamp 这边会怎么样？
 > 结论：歌单列表自动增量同步，歌单内歌曲在每次打开时重新拉取。以下均为本机实测。
 
 ### 1. 三类更新分别怎么处理
@@ -3358,7 +3358,7 @@ IPC_GET_NEXT_PLITEM = 636     // 播放结束/下一首时向主窗口请求下�
 
 ### 4. 服务端设计
 
-#### 4.1 网易云接口
+#### 4.1 音乐平台接口
 
 已对照工作区内的参考实现
 `re/refs/NeteaseCloudMusicApi-4.32.0.tgz`（模块源码，非猜测）：
@@ -3842,7 +3842,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass `
 
 ### 结论
 
-在线搜索已按原生媒体库形态落地：树节点「在线搜索」在「网易云音乐」下，
+在线搜索已按原生媒体库形态落地：树节点「在线搜索」在「NECloud」下，
 点击后复用媒体库右侧原生视图区域，不弹独立窗口，不引入 WebView。
 
 V1 范围：
@@ -3902,7 +3902,7 @@ POST /weapi/cloudsearch/get/web
 }
 ```
 
-无结果时网易云仍返回 `result`，但省略 `songs`；V1 将其识别为
+无结果时音乐平台仍返回 `result`，但省略 `songs`；V1 将其识别为
 `200 + total=0 + tracks=[]`，不再误报 502。
 
 #### 媒体库
@@ -4014,7 +4014,7 @@ GET /api/search?q=<urlencoded>&type=song|album|playlist&limit=30&offset=0
 
 - `type` 缺省为 `song`，保证 V1 客户端不受影响；
 - `limit` 钳制 1..100，`offset` 钳制 0..10000；
-- 网易云 `cloudsearch` 类型码：`1` 单曲、`10` 专辑、`1000` 歌单。
+- 音乐平台 `cloudsearch` 类型码：`1` 单曲、`10` 专辑、`1000` 歌单。
 
 响应（按类型只带一个数组，`total/hasMore` 通用）：
 
@@ -4116,7 +4116,7 @@ struct SearchEntity {
 - 追加页保留顶部行、选中行与焦点行，只请求新增行的封面；
 - 服务端 offset 上限 10000，到达后停止续页并收敛为 `has_more=false`。
 
-##### 尾部修复（网易云深 offset 异常）
+##### 尾部修复（音乐平台深 offset 异常）
 
 实测 `cloudsearch` 深分页并不稳定：
 
@@ -4337,7 +4337,7 @@ out/pagination-secondary-current-preview.png
 
 #### 2.1 数据来源
 
-网易云 `/weapi/user/playlist` 每项带 `subscribed` 布尔字段：
+音乐平台 `/weapi/user/playlist` 每项带 `subscribed` 布尔字段：
 
 - `false` → 我创建的歌单；
 - `true` → 我收藏的歌单。
@@ -4405,7 +4405,7 @@ out/pagination-secondary-current-preview.png
 
 若希望节点出现在我们自己的分组里（而不是一级列表末尾），
 可把 `AddItem(0, ...)` 改为 `AddItem(kRootId, kNowPlayingId, ...)`，
-让「正在播放」成为「网易云音乐」的第一个子节点。
+让「正在播放」成为「NECloud」的第一个子节点。
 
 #### 3.6 已关闭替换（2026-11-01）
 
@@ -4423,7 +4423,7 @@ Winamp 原生队列镜像；点击其他节点时隐藏镜像。这样不改动�
 - 队列数据仍从 Winamp 原生播放列表读取，行内交互复用现有正在播放视图。
 - 序号列给当前播放行显示 `▶`，独立于选中状态：用户点别的行后仍能看出哪首在播。
 - 底部状态栏显示 `正在播放：歌手 - 歌名 · 第 N 首 / 共 M 首`。
-- 右上角「定位」按队列位置选中并把当前行滚到中间；不依赖网易云 id，
+- 右上角「定位」按队列位置选中并把当前行滚到中间；不依赖音乐平台 id，
   本地曲目也能定位。实测 35 首队列、第 12 首：滚到顶部后点定位，
   `LVM_GETTOPINDEX` 0 → 6，选中行保持 11。
 - 父视图尺寸变化时按当前系统视图矩形同步覆盖层位置和尺寸。
@@ -4641,7 +4641,7 @@ GET /api/playlist/add?id=14309626703&song=2665904204
 [server] playlist add pid=14309626703 sid=2665904204 ok=0
 ```
 
-说明 HTTP → `NeteaseClient` → 网易云 的链路是通的，权限判断也正确。
+说明 HTTP → `NeteaseClient` → 音乐平台 的链路是通的，权限判断也正确。
 
 菜单截图：`out/context-menu-playlist.png`、`out/context-menu-submenu.png`
 （子菜单列出 7 个自建歌单，无收藏歌单）。
@@ -4675,7 +4675,7 @@ GET /api/playlist/add?id=14309626703&song=2665904204
   因为反复被顶上去，不会被挤掉。
 - `ServeSong` 命中缓存时完全跳过 CDN 解析，直接读盘。
 
-触发：2 秒定时器里检查「正在播放 + 下一首是网易云流 + 剩余 <
+触发：2 秒定时器里检查「正在播放 + 下一首是在线音频流 + 剩余 <
 `prefetch_lead_seconds`」，投递到独立预取线程（不占主 worker）。
 
 配置：
@@ -4790,7 +4790,7 @@ row        = 96
 当前关键层级：
 
 ```text
-网易云音乐
+NECloud
 ├─ 最近播放
 │  └─ 最近一周
 ├─ 我创建的歌单
@@ -4804,7 +4804,7 @@ row        = 96
 | 范围 | 操作 | 预期结果 | 验证方式 |
 |---|---|---|---|
 | 构建 | 构建 `gen_necloud.dll`、`ml_necloud.dll` | 两个脚本均输出 `BUILD_OK` | 自动 |
-| 媒体库树 | 展开「网易云音乐」「最近播放」「账号与设置」 | 最近一周仅在最近播放下；收藏歌单仍在根节点下 | 实机 |
+| 媒体库树 | 展开「NECloud」「最近播放」「账号与设置」 | 最近一周仅在最近播放下；收藏歌单仍在根节点下 | 实机 |
 | 账号与同步 | 已登录后刷新歌单；切换账号再刷新 | 创建/收藏分组与当前账号一致，无旧账号残留 | 实机 |
 | 最近播放 | 打开「最近播放」和「最近一周」 | 全部最近记录与最近 7×24 小时记录分别显示，按播放时间倒序 | 实机；用带时间戳的接口响应辅助核对 |
 | 歌曲操作 | 播放、切歌、喜欢/取消喜欢、加入歌单 | 播放目标正确；操作反馈和服务端状态一致 | 实机 |
@@ -4840,7 +4840,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\deploy.ps1 -NoRestart
 Winamp HWND 与媒体库回调留在插件入口，将可独立验证的数据定义或纯逻辑
 （例如节点 ID 注册表）单独提取，并为每次抽取保留构建与回归检查。
 
-`server.cpp` 负责本地 HTTP 路由，`netease.cpp` 负责网易云请求与数据解析；
+`server.cpp` 负责本地 HTTP 路由，`netease.cpp` 负责音乐平台请求与数据解析；
 `common/config` 和缓存模块由两个 DLL 共用，修改时必须同时构建两份 DLL，
 并验证配置读取和缓存上限测试。尚未确认的边界问题记录为后续重构项，不以
 大规模重排代码替代针对性修复。

@@ -679,7 +679,7 @@ bool NeteaseClient::Playlists(long long user_id,
       playlist.creator_id = JsonInt64(item, "userId");
       playlist.track_count = static_cast<int>(JsonInt64(item, "trackCount"));
       playlist.special_type = static_cast<int>(JsonInt64(item, "specialType"));
-      // `subscribed` 是网易云区分「我收藏的歌单」与「我创建的歌单」的权威字段。
+      // `subscribed` 是音乐平台区分「我收藏的歌单」与「我创建的歌单」的权威字段。
       // 老响应可能缺该字段，此时退化为比较 creator.userId。
       cJSON* subscribed =
           cJSON_GetObjectItemCaseSensitive(item, "subscribed");
@@ -1362,7 +1362,7 @@ bool NeteaseClient::Search(const std::string& query, int type, int offset,
   if (!cJSON_IsArray(array)) {
     array = cJSON_GetObjectItemCaseSensitive(parsed, array_name);
   }
-  // 网易云在“0 条结果”时仍返回 result 对象，但省略 songs 数组。
+  // 音乐平台在“0 条结果”时仍返回 result 对象，但省略 songs 数组。
   // 这不是协议错误，必须落成 200 + 空 tracks，而不是 502。
   if (!cJSON_IsArray(array) && !has_result) {
     if (error) {

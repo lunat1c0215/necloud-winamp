@@ -353,7 +353,7 @@ void LoginThread(HWND owner) {
   if (work.right - work.left < width) width = work.right - work.left;
   if (work.bottom - work.top < height) height = work.bottom - work.top;
   HWND hwnd = CreateWindowExW(
-      WS_EX_APPWINDOW, kLoginClass, L"网易云音乐登录 - NECloud",
+      WS_EX_APPWINDOW, kLoginClass, L"第三方账号登录 - NECloud",
       WS_OVERLAPPEDWINDOW, work.left + (work.right - work.left - width) / 2,
       work.top + (work.bottom - work.top - height) / 2, width, height, owner,
       nullptr, GetModuleHandleW(nullptr), state);

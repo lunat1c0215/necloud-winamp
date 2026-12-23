@@ -847,7 +847,7 @@ struct YrcLine {
   std::vector<LyricWord> words;
 };
 
-// 网易云 YRC：[行开始,行时长](词开始,词时长,0)词...
+// YRC：[行开始,行时长](词开始,词时长,0)词...
 std::vector<YrcLine> ParseYrc(const std::string& utf8) {
   std::vector<YrcLine> result;
   const std::wstring text = necloud::Utf8ToWide(utf8);
@@ -957,7 +957,7 @@ LyricData* FetchLyric(long long song_id) {
   auto* data = new LyricData();
   data->song_id = song_id;
   if (song_id <= 0) {
-    data->message = L"等待播放网易云曲目";
+    data->message = L"等待播放在线曲目";
     return data;
   }
   int port = necloud::config::Current()->port;
@@ -1790,7 +1790,7 @@ void PaintLyric(HWND hwnd) {
     }
   } else {
     std::wstring message = g_lyric.message;
-    if (message.empty()) message = L"等待播放网易云曲目";
+    if (message.empty()) message = L"等待播放在线曲目";
     SelectObject(memory, g_font_line);
     SetTextColor(memory, g_theme.dim);
     RECT message_rect = center;

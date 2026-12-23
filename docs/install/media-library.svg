@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="242" viewBox="0 0 840 242" role="img">
+<title>在媒体库左侧找到历史下方新增的音乐服务入口</title>
+<style>text{font:22px "Segoe UI","Microsoft YaHei",sans-serif;fill:#17365a}.cap{font-size:18px;fill:#3e6189}.note{font-size:19px;font-weight:600;fill:#065caa}</style>
+<rect x="1" y="1" width="838" height="240" rx="18" fill="#f3f8fe" stroke="#c2d7ed"/>
+<text class="cap" x="30" y="41">媒体库左侧导航</text>
+<rect x="26" y="60" width="406" height="159" rx="12" fill="#fff" stroke="#c2d7ed"/>
+<rect x="39" y="163" width="380" height="43" rx="8" fill="#e1f1ff"/>
+<path d="M50 79l10 8-10 8ZM50 128l10 8-10 8ZM50 177l10 8-10 8Z" fill="#486889"/>
+<text x="80" y="95">书签</text><text x="80" y="144">历史</text>
+<text x="80" y="193" style="font-weight:700">NECloud</text>
+<path d="M490 185h-44l10-10m-10 10 10 10" fill="none" stroke="#0874cf" stroke-width="3"/>
+<text class="note" x="510" y="192">展开新增入口，查看账号与设置</text>
+</svg>

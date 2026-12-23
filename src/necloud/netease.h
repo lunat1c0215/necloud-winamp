@@ -103,7 +103,7 @@ class NeteaseClient {
                    std::string* error) const;
   bool SearchSongs(const std::string& query, int offset, int limit,
                    SearchResult* result, std::string* error) const;
-  // type: 1 单曲 / 10 专辑 / 1000 歌单（网易云 cloudsearch 类型码）。
+  // type: 1 单曲 / 10 专辑 / 1000 歌单（音乐平台 cloudsearch 类型码）。
   bool Search(const std::string& query, int type, int offset, int limit,
               SearchResult* result, std::string* error) const;
   // 歌单写操作：仅供本地测试/管理工具使用，插件运行时不调用。
